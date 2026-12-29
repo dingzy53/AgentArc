@@ -429,3 +429,38 @@ fn select_hosts_before_collapsing_forked_usage() {
         assert_eq!(filtered[0].host, host);
     }
 }
+
+#[test]
+fn codex_thread_titles_stay_with_their_host() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    for host in ["alpha", "beta"] {
+        let dir = archive.join("hosts").join(host).join("codex");
+        fs::create_dir_all(dir.join("sessions")).unwrap();
+        fs::copy(
+            "tests/fixtures/codex/basic.jsonl",
+            dir.join("sessions/s.jsonl"),
+        )
+        .unwrap();
+        let db = Connection::open(dir.join("state.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT, title TEXT, cwd TEXT, model TEXT, tokens_used INTEGER)",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO threads (id,title) VALUES ('codex-1',?1)",
+            [host],
+        )
+        .unwrap();
+    }
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    for host in ["alpha", "beta"] {
+        let session = index
+            .session(&format!("{host}:codex:codex-1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.title.as_deref(), Some(host));
+    }
+}

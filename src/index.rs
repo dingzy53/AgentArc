@@ -269,6 +269,7 @@ impl Index {
         // on the next visit, including files a different host had displaced.
         if self.get_meta("host_paths").is_none() {
             let tx = self.conn.transaction()?;
+            tx.execute("DELETE FROM codex_threads", [])?;
             tx.execute("UPDATE files SET archive_path='hosts/' || host || '/' || archive_path, parser_version=0", [])?;
             tx.execute(
                 "UPDATE usage SET archive_path='hosts/' || host || '/' || archive_path",
@@ -533,12 +534,16 @@ impl Index {
             Agent::Codex => {
                 let rows = read_codex_threads(path)?;
                 let tx = self.conn.transaction()?;
-                tx.execute("DELETE FROM codex_threads", [])?;
+                // A copied session can have a different title/cwd on each host.
+                tx.execute(
+                    "DELETE FROM codex_threads WHERE instr(thread_id, ?1)=1",
+                    [adapters::session_key(host, agent, "")],
+                )?;
                 for (id, title, cwd, model, tokens) in &rows {
                     tx.execute(
                         "INSERT OR REPLACE INTO codex_threads(thread_id,title,cwd,model,tokens_used)
                          VALUES(?1,?2,?3,?4,?5)",
-                        params![id, title, cwd, model, tokens],
+                        params![adapters::session_key(host, agent, id), title, cwd, model, tokens],
                     )?;
                 }
                 tx.commit()?;
@@ -718,6 +723,12 @@ impl Index {
             if !seen.contains(&path) {
                 let prefix = format!("hosts/{host}/");
                 let rel = path.strip_prefix(&prefix).unwrap_or(&path);
+                if rel == "codex/state.sqlite" {
+                    self.conn.execute(
+                        "DELETE FROM codex_threads WHERE instr(thread_id, ?1)=1",
+                        [adapters::session_key(&host, Agent::Codex, "")],
+                    )?;
+                }
                 self.conn
                     .execute("DELETE FROM usage WHERE archive_path=?1", [&path])?;
                 self.conn.execute(
@@ -808,7 +819,7 @@ impl Index {
                     title=COALESCE(?2, NULLIF(title,'')),
                     cwd=COALESCE(?3, cwd),
                     project=CASE WHEN ?4 <> '' THEN ?4 ELSE project END
-                 WHERE agent='codex' AND session_id=?1",
+                 WHERE agent='codex' AND key=?1",
                 params![id, title, cwd, project],
             )?;
         }
