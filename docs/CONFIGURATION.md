@@ -74,7 +74,7 @@ cache_write = 0.0
 |---|---|---|
 | `archive_dir` | `~/AgentArchive` | archive root; every machine writes under `hosts/<host>/` |
 | `allow_cloud_archive` | `false` | required if `archive_dir` is inside OneDrive, Dropbox, `~/Library/CloudStorage` or a Syncthing folder |
-| `host_name` | short hostname | name of this machine's subtree; keep it stable and unique per machine |
+| `host_name` | short hostname | a single directory name, stable and unique per machine |
 | `sync_on_start` | `true` | run sync + index in the background when the TUI starts |
 | `timezone` | system zone | IANA name used for day/week/month buckets and `--since/--until` |
 

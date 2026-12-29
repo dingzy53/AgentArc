@@ -302,6 +302,10 @@ impl Config {
     }
 
     pub fn ensure_archive_safe(&self) -> Result<()> {
+        let host = self.host_name();
+        if host.is_empty() || host == "." || host == ".." || host.contains('/') {
+            bail!("host_name must be a single directory name");
+        }
         if let Some(reason) = self.cloud_archive_reason() {
             if !self.allow_cloud_archive {
                 bail!(

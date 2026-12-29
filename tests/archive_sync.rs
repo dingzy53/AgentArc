@@ -221,3 +221,20 @@ fn rapid_rewrites_keep_every_snapshot() {
     assert_eq!(read(&host.join(&versions[0])), "first");
     assert_eq!(read(&host.join(&versions[1])), "next");
 }
+
+#[test]
+fn sync_rejects_hosts_outside_their_subtree() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("src");
+    let archive = temp.path().join("archive");
+    let mut cfg = test_config(&archive, &root);
+    for name in [".", "..", "../../elsewhere", "a/b", "/absolute"] {
+        cfg.host_name = if name == "/absolute" {
+            temp.path().join("absolute").display().to_string()
+        } else {
+            name.to_string()
+        };
+        assert!(archive::run_sync(&cfg, &SyncOptions::default()).is_err());
+        assert!(!archive.exists());
+    }
+}
