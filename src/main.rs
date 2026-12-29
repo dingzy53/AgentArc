@@ -476,7 +476,10 @@ fn cmd_export(
     let Some(session) = idx.session(&key)? else {
         bail!("no unique session matching {key:?}; see `agentarc stats --by session --json`");
     };
-    let events = idx.load_events(&Filters::default())?;
+    let events = idx.load_events(&Filters {
+        session_key: Some(session.key.clone()),
+        ..Default::default()
+    })?;
     let pricing = Pricing::load(&cfg, false);
     let totals = stats::session_totals(&events, &pricing);
     let (tokens, cost) = totals.get(&session.key).cloned().unwrap_or_default();

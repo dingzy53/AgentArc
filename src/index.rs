@@ -116,6 +116,7 @@ pub struct Filters {
     pub until: Option<i64>,
     pub agents: Option<Vec<Agent>>,
     pub hosts: Option<Vec<String>>,
+    pub session_key: Option<String>,
     pub project: Option<String>,
     pub model: Option<String>,
     pub search: Option<String>,
@@ -989,6 +990,10 @@ impl Index {
             sql.push_str(" AND u.model_raw = ?");
             vals.push(model.clone().into());
         }
+        if let Some(key) = &filters.session_key {
+            sql.push_str(" AND u.session_key = ?");
+            vals.push(key.clone().into());
+        }
         sql.push_str(" ORDER BY u.ts, u.host, u.archive_path, u.rowid");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(vals), |r| {
@@ -1050,6 +1055,10 @@ impl Index {
         if let Some(project) = &filters.project {
             sql.push_str(" AND project = ?");
             vals.push(project.clone().into());
+        }
+        if let Some(key) = &filters.session_key {
+            sql.push_str(" AND key = ?");
+            vals.push(key.clone().into());
         }
         sql.push_str(" ORDER BY started_at DESC");
         let mut stmt = self.conn.prepare(&sql)?;
