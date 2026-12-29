@@ -414,3 +414,28 @@ fn a_misconfigured_source_is_not_an_empty_successful_scan() {
     let scan = archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
     assert!(!scan.errors.is_empty());
 }
+
+#[test]
+fn shrinking_antigravity_summary_databases_keep_the_previous_rows() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("source");
+    fs::create_dir_all(&root).unwrap();
+    let db = root.join("conversation_summaries.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE conversation_summaries(id);
+         INSERT INTO conversation_summaries VALUES (1),(2);",
+    )
+    .unwrap();
+    let archive = temp.path().join("archive");
+    let mut cfg = test_config(&archive, &temp.path().join("unused"));
+    cfg.sources.antigravity_cli.enabled = true;
+    cfg.sources.antigravity_cli.paths = vec![root.display().to_string()];
+    let first = archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    assert_eq!(first.total_new(), 1);
+    conn.execute("DELETE FROM conversation_summaries WHERE id=2", [])
+        .unwrap();
+    util::set_mtime(&db, Some(std::time::UNIX_EPOCH)).unwrap();
+    let second = archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    assert_eq!(second.total_versioned(), 1, "{:?}", second.errors);
+}

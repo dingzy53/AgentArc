@@ -125,7 +125,7 @@ pub fn row_count(path: &Path) -> Result<u64> {
 }
 
 fn content_count(conn: &Connection) -> Result<u64> {
-    for table in ["gen_metadata", "steps", "threads"] {
+    for table in ["gen_metadata", "steps", "threads", "conversation_summaries"] {
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
             [table],
