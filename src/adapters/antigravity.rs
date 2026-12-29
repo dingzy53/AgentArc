@@ -80,9 +80,8 @@ fn parse_sqlite_time(s: &str) -> Option<i64> {
     if s.len() < 19 {
         return None;
     }
-    let base = &s[..19].replace(' ', "T");
-    let iso = format!("{base}Z");
-    util::parse_ts_ms(&iso)
+    let iso = s.replacen(' ', "T", 1);
+    util::parse_ts_ms(&iso).or_else(|| util::parse_ts_ms(&format!("{iso}Z")))
 }
 
 // ---------------------------------------------------------------------------
@@ -601,6 +600,18 @@ mod tests {
 
     #[test]
     fn parses_sqlite_time() {
-        assert!(parse_sqlite_time("2026-08-14 05:16:35.903459748+00:00").is_some());
+        assert_eq!(
+            parse_sqlite_time("2026-08-14 05:16:35.903459748+08:00"),
+            util::parse_ts_ms("2026-08-13T21:16:35.903Z")
+        );
+        assert_eq!(
+            parse_sqlite_time("2026-08-14 05:16:35"),
+            util::parse_ts_ms("2026-08-14T05:16:35Z")
+        );
+    }
+
+    #[test]
+    fn malformed_sqlite_time_does_not_split_utf8() {
+        assert_eq!(parse_sqlite_time("2026-08-14 05:16:3界"), None);
     }
 }
