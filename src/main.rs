@@ -411,7 +411,14 @@ fn cmd_stats(
     for row in &result.rows {
         println!(
             "{:<28} {:>10} {:>10} {:>10} {:>10} {:>10} {:>12} {:>9}",
-            util::truncate_chars(&row.key, 28),
+            if group == GroupBy::Session {
+                match session_map.get(&row.key) {
+                    Some(session) => format!("{} [{}]", session.display_title(), row.key),
+                    None => row.key.clone(),
+                }
+            } else {
+                util::truncate_chars(&row.key, 28)
+            },
             util::human_tokens(row.tokens.total),
             util::human_tokens(row.tokens.fresh_input),
             util::human_tokens(row.tokens.cache_read),
@@ -467,9 +474,7 @@ fn cmd_export(
     }
     idx.ingest(&cfg, &IngestOptions::default())?;
     let Some(session) = idx.session(&key)? else {
-        bail!(
-            "no unique session matching {key:?}; try the Sessions tab or `agentarc stats --by session`"
-        );
+        bail!("no unique session matching {key:?}; see `agentarc stats --by session --json`");
     };
     let events = idx.load_events(&Filters::default())?;
     let pricing = Pricing::load(&cfg, false);

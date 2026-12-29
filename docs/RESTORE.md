@@ -7,8 +7,11 @@ file in `hosts/<host>/manifest.json`.
 
    ```bash
    agentarc stats --by session --json
-   # or filter by project/agent/model with the other --by values
    ```
+
+   Use the full `key` of a row, including the host and agent. Only sessions
+   with counted usage appear here. `agentarc doctor` lists sessions without
+   usage.
 
 2. Query the archived file path and original source:
 

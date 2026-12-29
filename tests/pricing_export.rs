@@ -176,3 +176,39 @@ fn markdown_export_hides_thinking_by_default() {
     assert!(md.contains("secret thoughts"));
     assert!(md.contains("hidden output"));
 }
+
+#[test]
+fn session_groups_are_unique_exportable_keys_including_unicode_ids() {
+    use agentarc::stats::{self, GroupBy};
+    use std::collections::HashMap;
+    let mut sessions = HashMap::new();
+    let mut events = Vec::new();
+    for id in ["你好世界", "one-12345678", "two-12345678"] {
+        let key = format!("test:pi:{id}");
+        sessions.insert(
+            key.clone(),
+            SessionInfo {
+                key: key.clone(),
+                session_id: id.into(),
+                title: Some("Same title".into()),
+                ..Default::default()
+            },
+        );
+        let mut e = event("gpt-5");
+        e.session_key = key;
+        events.push(e);
+    }
+    let pricing = Pricing::from_parts(&Config::default(), TABLE);
+    let stats = stats::compute(
+        &events,
+        &sessions,
+        GroupBy::Session,
+        &jiff::tz::TimeZone::UTC,
+        &pricing,
+    );
+    assert_eq!(stats.rows.len(), 3);
+    for row in stats.rows {
+        assert!(sessions.contains_key(&row.key));
+        assert_eq!(row.sessions, 1);
+    }
+}
