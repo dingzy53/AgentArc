@@ -292,31 +292,21 @@ pub fn project_for_cwd(cwd: Option<&str>, aliases: &BTreeMap<String, String>) ->
         .unwrap_or_else(|| cwd.to_string());
     let mut name = normalize_project_path(&root);
     // Longest alias prefix wins.
-    let mut best: Option<(&String, &String)> = None;
+    let mut best: Option<(usize, &String)> = None;
     for (from, to) in aliases {
         let from_norm = normalize_project_path(from.trim());
         let matches = name == from_norm
             || name
                 .strip_prefix(&from_norm)
                 .is_some_and(|rest| rest.starts_with('/'));
-        if matches && best.is_none_or(|(b, _)| from_norm.len() > b.len()) {
-            best = Some((from, to));
+        if matches && best.is_none_or(|(len, _)| from_norm.len() > len) {
+            best = Some((from_norm.len(), to));
         }
     }
-    if let Some((_from, to)) = best {
-        let from_norm = normalize_project_path(name_for_alias(aliases, _from));
-        name = if name == from_norm {
-            to.clone()
-        } else {
-            format!("{}{}", to, &name[from_norm.len()..])
-        };
+    if let Some((len, to)) = best {
+        name.replace_range(..len, to);
     }
     name
-}
-
-fn name_for_alias<'a>(aliases: &'a BTreeMap<String, String>, from: &'a String) -> &'a str {
-    let _ = aliases;
-    from
 }
 
 pub fn human_tokens(n: i64) -> String {
@@ -525,6 +515,18 @@ mod tests {
         );
         assert_eq!(normalize_project_path("/root/x"), "~/x");
         assert_eq!(normalize_project_path("/tmp/x"), "/tmp/x");
+    }
+
+    #[test]
+    fn compares_alias_lengths_after_normalization() {
+        let aliases = BTreeMap::from([
+            ("/home/someone/work".to_string(), "all".to_string()),
+            ("~/work/sub".to_string(), "subproject".to_string()),
+        ]);
+        assert_eq!(
+            project_for_cwd(Some("/Users/alice/work/sub/src"), &aliases),
+            "subproject/src"
+        );
     }
 
     #[test]
