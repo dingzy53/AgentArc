@@ -591,3 +591,22 @@ fn transcript_reader_does_not_follow_links_or_absolute_summary_ids() {
     .unwrap();
     assert!(load_transcript(&cfg, &session).is_err());
 }
+
+#[test]
+fn codex_rate_limit_events_do_not_reset_cumulative_usage() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("rollout.jsonl");
+    let t = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}}}"#;
+    let empty = r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#;
+    let next = t.replace("tokens\":10", "tokens\":15");
+    fs::write(&path, format!("{t}\n{empty}\n{next}\n{next}\n")).unwrap();
+    let ctx = agentarc::adapters::ParseContext {
+        host: "a",
+        archive_rel: "codex/sessions/rollout.jsonl",
+        aliases: &Default::default(),
+    };
+    let parsed = agentarc::adapters::parse_file(Agent::Codex, &path, &ctx).unwrap();
+    assert_eq!(parsed.usage.len(), 2);
+    assert_eq!(parsed.usage.iter().map(|e| e.total()).sum::<i64>(), 18);
+    assert_eq!(parsed.raw_usage_count, 3);
+}

@@ -81,7 +81,8 @@ fresh_input = input_tokens - cached_input_tokens
 cache_read  = cached_input_tokens
 ```
 
-`token_count` events can repeat identical cumulative totals. Count an event only
+`token_count` events with missing or null totals leave the previous baseline
+intact. Events can repeat identical cumulative totals. Count an event only
 when `total_token_usage` changes. Use `last_token_usage`; if absent, use the
 delta of cumulative totals. The model comes from the latest `turn_context` before
 the event, because `token_count` does not carry it. Dedup key includes the
