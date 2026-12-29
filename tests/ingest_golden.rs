@@ -651,3 +651,20 @@ fn alias_edits_apply_even_to_unchanged_sessions() {
         }
     }
 }
+
+#[test]
+fn anonymous_claude_messages_do_not_collide_across_sessions() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let dir = archive.join("hosts/one/claude/projects/proj");
+    fs::create_dir_all(&dir).unwrap();
+    for id in ["one", "two"] {
+        fs::write(dir.join(format!("{id}.jsonl")), format!(
+            r#"{{"sessionId":"{id}","type":"assistant","message":{{"usage":{{"output_tokens":42}}}}}}"#
+        )).unwrap();
+    }
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert_eq!(index.load_events(&Default::default()).unwrap().len(), 2);
+}

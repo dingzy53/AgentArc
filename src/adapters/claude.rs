@@ -139,9 +139,11 @@ pub fn parse(path: &Path, ctx: &ParseContext<'_>) -> Result<ParsedFile> {
                     .unwrap_or("")
                     .to_string();
                 let id = get_str(rec, &["message", "id"])
+                    .filter(|s| !s.is_empty())
                     .or_else(|| get_str(rec, &["uuid"]))
+                    .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
-                    .unwrap_or_else(|| format!("line{line_no}"));
+                    .unwrap_or_else(|| format!("{}:line{line_no}", ctx.archive_rel));
                 let request = get_str(rec, &["requestId"])
                     .or_else(|| get_str(rec, &["requestRef"]))
                     .or_else(|| get_str(rec, &["message", "id"]))
