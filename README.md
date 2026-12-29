@@ -21,7 +21,8 @@ TUI and a few script-friendly CLI commands.
   cumulative counters and advisor iterations are handled per agent.
 - **Honest pricing.** Uses per-message agent-reported cost when available,
   otherwise a cached LiteLLM pricing table. Unknown models are shown as
-  unpriced, never silently priced at $0.
+  unpriced. CSV leaves `cost_usd` empty for any group with unpriced events
+  and reports the affected models on stderr.
 - **Multi-host.** One archive, one `hosts/<host>/` subtree per machine. Stats
   merge all hosts; a sync tool never sees conflicting writes.
 

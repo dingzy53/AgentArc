@@ -118,3 +118,25 @@ fn codex_state_links_are_skipped_like_session_links() {
             .any(|e| e.file_name() == "state.sqlite")
     );
 }
+
+#[test]
+fn unpriced_csv_cost_is_empty_instead_of_zero() {
+    let temp = tempdir().unwrap();
+    pi_session(temp.path(), "a");
+    let file = temp
+        .path()
+        .join("AgentArchive/hosts/a/pi/sessions/session.jsonl");
+    let data = fs::read_to_string(&file)
+        .unwrap()
+        .replace("mimo-v2.5-pro", "no-such-price-fixture")
+        .replace(r#","cost":{"total":0.01}"#, "");
+    fs::write(file, data).unwrap();
+    let out = cli(temp.path())
+        .args(["stats", "--by", "model", "--csv"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().nth(1).unwrap().split(',').nth(6), Some(""));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no price"));
+}

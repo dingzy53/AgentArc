@@ -384,18 +384,31 @@ fn cmd_stats(
         println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(());
     }
+    if result.unpriced_events > 0 {
+        eprintln!(
+            "warning: {} usage event(s) have no price. Run `agentarc doctor` or add [pricing.overrides].",
+            result.unpriced_events
+        );
+        for (model, tokens) in &result.unknown_models {
+            eprintln!("  ? {model} ({} tokens)", util::human_tokens(*tokens));
+        }
+    }
     if csv {
         println!("group,tokens,fresh_input,cache_read,cache_write,output,cost_usd,sessions");
         for row in &result.rows {
             println!(
-                "{},{},{},{},{},{},{:.6},{}",
+                "{},{},{},{},{},{},{},{}",
                 csv_escape(&row.key),
                 row.tokens.total,
                 row.tokens.fresh_input,
                 row.tokens.cache_read,
                 row.tokens.cache_write,
                 row.tokens.output,
-                row.cost.usd,
+                if row.cost.is_partial() {
+                    String::new()
+                } else {
+                    format!("{:.6}", row.cost.usd)
+                },
                 row.sessions
             );
         }
@@ -440,15 +453,6 @@ fn cmd_stats(
         util::human_usd(t.cost.usd),
         t.sessions
     );
-    if result.unpriced_events > 0 {
-        eprintln!(
-            "warning: {} usage event(s) have no price. Run `agentarc doctor` or add [pricing.overrides].",
-            result.unpriced_events
-        );
-        for (model, tokens) in &result.unknown_models {
-            eprintln!("  ? {model} ({} tokens)", util::human_tokens(*tokens));
-        }
-    }
     Ok(())
 }
 
