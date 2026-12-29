@@ -265,6 +265,19 @@ impl Index {
             return Ok(stats);
         }
 
+        // Older cache keys omitted the host. Qualify those rows and re-parse
+        // on the next visit, including files a different host had displaced.
+        if self.get_meta("host_paths").is_none() {
+            let tx = self.conn.transaction()?;
+            tx.execute("UPDATE files SET archive_path='hosts/' || host || '/' || archive_path, parser_version=0", [])?;
+            tx.execute(
+                "UPDATE usage SET archive_path='hosts/' || host || '/' || archive_path",
+                [],
+            )?;
+            tx.execute("INSERT INTO meta(key,value) VALUES('host_paths','1')", [])?;
+            tx.commit()?;
+        }
+
         let mut source_map: HashMap<(String, String, String), String> = HashMap::new();
         let mut hosts: Vec<String> = Vec::new();
         let hosts_dir = archive.join("hosts");
@@ -326,7 +339,8 @@ impl Index {
                 }
                 let agent_rel = comps.as_path().to_string_lossy().to_string();
                 let archive_rel = rel_str.clone();
-                seen.insert(archive_rel.clone());
+                let file_key = format!("hosts/{host}/{archive_rel}");
+                seen.insert(file_key.clone());
 
                 let meta = match std::fs::metadata(path) {
                     Ok(m) => m,
@@ -340,7 +354,7 @@ impl Index {
                 let size = meta.len();
 
                 if Self::is_meta_file(agent, &agent_rel) {
-                    if !opts.force && self.file_unchanged(&archive_rel, size, mtime) {
+                    if !opts.force && self.file_unchanged(&file_key, size, mtime) {
                         stats.files_skipped += 1;
                         continue;
                     }
@@ -353,14 +367,14 @@ impl Index {
                         }
                         Err(e) => stats.errors.push(format!("{archive_rel}: {e:#}")),
                     }
-                    self.record_file(&archive_rel, host, agent, size, mtime, 0, 0, &[], "meta")?;
+                    self.record_file(&file_key, host, agent, size, mtime, 0, 0, &[], "meta")?;
                     continue;
                 }
 
                 if !Self::is_parseable(agent, &agent_rel) {
                     continue;
                 }
-                if !opts.force && self.file_unchanged(&archive_rel, size, mtime) {
+                if !opts.force && self.file_unchanged(&file_key, size, mtime) {
                     stats.files_skipped += 1;
                     continue;
                 }
@@ -373,6 +387,7 @@ impl Index {
                     host: host.clone(),
                     agent,
                     archive_rel,
+                    file_key,
                     source_path,
                     size,
                     mtime,
@@ -414,9 +429,9 @@ impl Index {
                             s.source_path = task.source_path.clone();
                         }
                     }
-                    self.insert_usage(&p, &task.archive_rel)?;
+                    self.insert_usage(&p, &task)?;
                     self.record_file(
-                        &task.archive_rel,
+                        &task.file_key,
                         &task.host,
                         task.agent,
                         task.size,
@@ -532,7 +547,10 @@ impl Index {
             Agent::AntigravityCli | Agent::AntigravityIde => {
                 let metas = antigravity::parse_meta_file(agent, path, host)?;
                 let tx = self.conn.transaction()?;
-                tx.execute("DELETE FROM ag_meta WHERE archive_path=?1", [archive_rel])?;
+                tx.execute(
+                    "DELETE FROM ag_meta WHERE archive_path=?1 AND host=?2",
+                    [archive_rel, host],
+                )?;
                 for m in &metas {
                     tx.execute(
                         "INSERT OR REPLACE INTO ag_meta(conversation_id,agent,host,archive_path,title,cwd,step_count,start_ms,end_ms,layout,parent_conversation_id)
@@ -589,10 +607,13 @@ impl Index {
         Ok(())
     }
 
-    fn insert_usage(&mut self, parsed: &ParsedFile, archive_rel: &str) -> Result<()> {
+    fn insert_usage(&mut self, parsed: &ParsedFile, task: &ParseTask) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM usage WHERE archive_path=?1", [archive_rel])?;
-        tx.execute("DELETE FROM sessions WHERE archive_path=?1", [archive_rel])?;
+        tx.execute("DELETE FROM usage WHERE archive_path=?1", [&task.file_key])?;
+        tx.execute(
+            "DELETE FROM sessions WHERE archive_path=?1 AND host=?2",
+            [&task.archive_rel, &task.host],
+        )?;
         for s in &parsed.sessions {
             let models = serde_json::to_string(&s.models)?;
             let warnings = serde_json::to_string(&s.parse_warnings)?;
@@ -629,7 +650,7 @@ impl Index {
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
                 params![
                     u.dedup_key,
-                    archive_rel,
+                    task.file_key,
                     u.agent.as_str(),
                     u.host,
                     u.session_key,
@@ -688,18 +709,25 @@ impl Index {
     }
 
     fn prune_missing(&self, seen: &HashSet<String>) -> Result<()> {
-        let mut stmt = self.conn.prepare("SELECT archive_path FROM files")?;
-        let rows: Vec<String> = stmt
-            .query_map([], |r| r.get(0))?
-            .filter_map(|r| r.ok())
-            .collect();
+        let mut stmt = self.conn.prepare("SELECT host, archive_path FROM files")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
         drop(stmt);
-        for path in rows {
+        for (host, path) in rows {
             if !seen.contains(&path) {
+                let prefix = format!("hosts/{host}/");
+                let rel = path.strip_prefix(&prefix).unwrap_or(&path);
                 self.conn
                     .execute("DELETE FROM usage WHERE archive_path=?1", [&path])?;
-                self.conn
-                    .execute("DELETE FROM sessions WHERE archive_path=?1", [&path])?;
+                self.conn.execute(
+                    "DELETE FROM sessions WHERE archive_path=?1 AND host=?2",
+                    [rel, &host],
+                )?;
+                self.conn.execute(
+                    "DELETE FROM ag_meta WHERE archive_path=?1 AND host=?2",
+                    [rel, &host],
+                )?;
                 self.conn
                     .execute("DELETE FROM files WHERE archive_path=?1", [&path])?;
             }
@@ -1212,6 +1240,7 @@ struct ParseTask {
     host: String,
     agent: Agent,
     archive_rel: String,
+    file_key: String,
     source_path: String,
     size: u64,
     mtime: i64,

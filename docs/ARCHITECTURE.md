@@ -69,6 +69,10 @@ Tables in `~/.cache/agentarc/index.sqlite`:
 - `codex_threads` — titles/cwd/tokens from Codex `state_*.sqlite`;
 - `meta` — schema/index/sync metadata.
 
+File and usage keys include `hosts/<host>/` so two machines can archive the
+same relative filename independently. A session's `archive_path` stays
+relative to its host directory for restore and export.
+
 A file is re-parsed when its size/mtime changes or when `PARSER_VERSION` is bumped.
 Parsing is parallelized with rayon; SQLite writes are sequential.
 

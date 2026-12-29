@@ -332,3 +332,75 @@ fn dedup_survives_reparsing_one_of_two_files() {
         "the other copy still provides the responseId"
     );
 }
+
+#[test]
+fn identical_relative_paths_on_different_hosts_are_independent() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    let relative = "pi/sessions/shared.jsonl";
+    let mut paths = Vec::new();
+    for host in ["alpha", "beta"] {
+        let path = archive.join("hosts").join(host).join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let data = include_str!("fixtures/pi/basic.jsonl").replace("resp-1", host);
+        fs::write(&path, data).unwrap();
+        paths.push(path);
+    }
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert_eq!(index.counts().unwrap(), (2, 2, 2, 2));
+    assert_eq!(
+        index
+            .ingest(&cfg, &IngestOptions::default())
+            .unwrap()
+            .files_parsed,
+        0
+    );
+    fs::remove_file(&paths[0]).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert_eq!(index.counts().unwrap(), (1, 1, 1, 1));
+    let session = index.session("beta:pi:sess-pi").unwrap().unwrap();
+    assert_eq!(session.archive_path, relative);
+    assert!(
+        !agentarc::index::load_transcript(&cfg, &session)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn existing_host_relative_index_is_refreshed_in_place() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let path = archive.join("hosts/first/pi/sessions/session.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::copy("tests/fixtures/pi/basic.jsonl", &path).unwrap();
+    let cfg = test_config(&archive);
+    let db = temp.path().join("index.sqlite");
+    let mut index = Index::open(&db).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "UPDATE files SET archive_path='pi/sessions/session.jsonl';
+         UPDATE usage SET archive_path='pi/sessions/session.jsonl';
+         DELETE FROM meta WHERE key='host_paths';",
+        )
+        .unwrap();
+    assert_eq!(
+        index
+            .ingest(&cfg, &IngestOptions::default())
+            .unwrap()
+            .files_parsed,
+        1
+    );
+    assert_eq!(index.counts().unwrap(), (1, 1, 1, 1));
+    assert_eq!(
+        index
+            .ingest(&cfg, &IngestOptions::default())
+            .unwrap()
+            .files_parsed,
+        0
+    );
+}
