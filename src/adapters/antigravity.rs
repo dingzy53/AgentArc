@@ -162,7 +162,7 @@ fn parse_summaries_pb(agent: Agent, path: &Path, host: &str) -> Result<Vec<AgMet
         let steps = protowire::varint_field(&inner, 2).unwrap_or(0) as i64;
         let end = protowire::message(&inner, 3)
             .and_then(|t| protowire::varint_field(&t, 1))
-            .map(|s| s as i64 * 1000)
+            .and_then(|s| i64::try_from(s).ok()?.checked_mul(1000))
             .filter(|ms| *ms > 946_684_800_000)
             .unwrap_or(fallback);
         let cwd = protowire::message(&inner, 9)

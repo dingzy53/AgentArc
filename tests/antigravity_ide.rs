@@ -151,3 +151,16 @@ fn transcript_is_readable() {
     assert_eq!(messages[0].text, "hello");
     assert_eq!(messages[1].text, "world");
 }
+
+#[test]
+fn oversized_summary_times_use_the_file_fallback() {
+    let temp = tempdir().unwrap();
+    let inner = fb(3, &fv(1, i64::MAX as u64));
+    let mut entry = fb(1, b"overflow");
+    entry.extend(fb(2, &inner));
+    let path = temp.path().join("test_summaries_proto.pb");
+    fs::write(&path, fb(1, &entry)).unwrap();
+    let metas = antigravity::parse_meta_file(Agent::AntigravityIde, &path, "testhost").unwrap();
+    assert_eq!(metas.len(), 1);
+    assert!(metas[0].end_ms > 0);
+}
