@@ -328,6 +328,29 @@ pub fn read_messages(path: &Path) -> Result<Vec<Message>> {
                     continue;
                 };
                 let content = message.get("content").unwrap_or(&Value::Null);
+                // Claude wraps tool results in user messages. Keep the results
+                // separate so only --with-tool-output exposes their contents.
+                if let Some(blocks) = content.as_array() {
+                    for block in blocks {
+                        if get_str(block, &["type"]) != Some("tool_result") {
+                            continue;
+                        }
+                        let mut result = String::new();
+                        collect_text(block, &mut result, &mut String::new());
+                        out.push(Message {
+                            ts,
+                            role: Role::Tool,
+                            text: result,
+                            tool_name: Some(
+                                get_str(block, &["tool_use_id"])
+                                    .unwrap_or("tool")
+                                    .to_string(),
+                            ),
+                            tool_args_short: None,
+                            thinking: None,
+                        });
+                    }
+                }
                 let mut text = String::new();
                 let mut thinking = String::new();
                 let tools = collect_text(content, &mut text, &mut thinking);

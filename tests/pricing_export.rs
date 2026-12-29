@@ -246,3 +246,27 @@ fn actual_input_thresholds_apply_to_all_rates_including_one_hour_writes() {
     e.fresh_input = 272_000;
     assert_eq!(pricing.cost_event(&e), Some(272_000.0 * 7.0 + 16.0 + 6.0));
 }
+
+#[test]
+fn claude_tool_result_text_is_only_exported_on_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session.jsonl");
+    std::fs::write(&path, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_1","content":"first result"},{"type":"tool_result","tool_use_id":"tool_2","content":[{"type":"text","text":"second result"}]},{"type":"text","text":"user follow-up"}]}}"#).unwrap();
+    let messages = agentarc::adapters::claude::read_messages(&path).unwrap();
+    for show in [false, true] {
+        let md = export_markdown(
+            &SessionInfo::default(),
+            &messages,
+            Tokens::default(),
+            Cost::default(),
+            ExportOptions {
+                with_thinking: false,
+                with_tool_output: show,
+            },
+            &jiff::tz::TimeZone::UTC,
+        );
+        assert!(md.contains("user follow-up"));
+        assert_eq!(md.contains("first result"), show);
+        assert_eq!(md.contains("second result"), show);
+    }
+}
