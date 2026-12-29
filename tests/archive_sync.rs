@@ -254,3 +254,17 @@ fn cloud_guard_resolves_the_existing_parent_of_a_new_archive() {
     archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
     assert!(cloud.join("new/archive/README.txt").exists());
 }
+
+#[test]
+fn never_write_an_archive_inside_a_source_tree() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("test.jsonl"), "{}").unwrap();
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(&source, &link).unwrap();
+    let dest = link.join("nested");
+    let cfg = test_config(&dest, &source);
+    assert!(archive::run_sync(&cfg, &SyncOptions::default()).is_err());
+    assert!(!dest.exists());
+}

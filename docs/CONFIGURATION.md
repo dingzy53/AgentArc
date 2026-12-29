@@ -92,6 +92,9 @@ enabled = true
 paths   = ["~/path/to/root"]
 ```
 
+Keep the archive outside the source directories. Sync rejects overlapping
+source and host trees, including paths reached through symlinks.
+
 The defaults are shown in the full example. A disabled source is not discovered,
 but **already archived files for that agent are still indexed and counted**.
 This is intentional for agents you stopped using.

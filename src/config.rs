@@ -313,6 +313,18 @@ impl Config {
         }
         let dir = self.archive_dir();
         let resolved = util::resolved_path(&dir)?;
+        let subtree = resolved.join("hosts").join(&host);
+        for agent in self.enabled_agents() {
+            for root in self.source_roots(agent) {
+                let source = util::resolved_path(&root)?;
+                if resolved.starts_with(&source)
+                    || source.starts_with(&subtree)
+                    || subtree.starts_with(&source)
+                {
+                    bail!("archive overlaps a source directory: {}", root.display());
+                }
+            }
+        }
         if let Some(reason) =
             Self::cloud_reason_for(&dir).or_else(|| Self::cloud_reason_for(&resolved))
         {

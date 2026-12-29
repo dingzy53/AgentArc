@@ -90,8 +90,7 @@ fn walk_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirE
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| {
-            // Never descend into the archive itself if someone points a source
-            // at a parent directory, and skip temp/lock noise.
+            // Overlapping archive and source roots are rejected before sync.
             let name = e.file_name().to_string_lossy();
             !(name == ".git"
                 || name == "node_modules"
