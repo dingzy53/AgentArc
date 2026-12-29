@@ -668,3 +668,19 @@ fn anonymous_claude_messages_do_not_collide_across_sessions() {
     index.ingest(&cfg, &IngestOptions::default()).unwrap();
     assert_eq!(index.load_events(&Default::default()).unwrap().len(), 2);
 }
+
+#[test]
+fn the_hosts_directory_cannot_redirect_indexing_outside_the_archive() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let outside = temp.path().join("outside");
+    let dir = outside.join("alpha/pi/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy("tests/fixtures/pi/basic.jsonl", dir.join("session.jsonl")).unwrap();
+    fs::create_dir(&archive).unwrap();
+    std::os::unix::fs::symlink(outside, archive.join("hosts")).unwrap();
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    let result = index.ingest(&test_config(&archive), &IngestOptions::default());
+    assert!(index.session("alpha:pi:sess-pi").unwrap().is_none());
+    assert!(result.is_err());
+}

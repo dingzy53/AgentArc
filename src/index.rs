@@ -325,6 +325,7 @@ impl Index {
         let mut source_map: HashMap<(String, String, String), String> = HashMap::new();
         let mut hosts: Vec<String> = Vec::new();
         let hosts_dir = archive.join("hosts");
+        util::check_archive_path(&archive, &hosts_dir)?;
         if hosts_dir.try_exists()? {
             for e in std::fs::read_dir(&hosts_dir)? {
                 let e = e?;
