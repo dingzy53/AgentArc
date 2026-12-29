@@ -589,9 +589,10 @@ fn cmd_config(cfg: Config, command: ConfigCommand) -> Result<()> {
             println!("{}", util::config_path().display());
         }
         ConfigCommand::Init => {
+            let existed = util::config_path().try_exists()?;
             let path = cfg.init_file()?;
             println!("config: {}", path.display());
-            if path.exists() {
+            if existed {
                 println!("(already existed; left untouched)");
             }
         }

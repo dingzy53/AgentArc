@@ -153,3 +153,16 @@ fn reindex_with_a_missing_archive_keeps_the_cache() {
     let idx = agentarc::index::Index::open(&home.join(".cache/agentarc/index.sqlite")).unwrap();
     assert!(idx.session("one:pi:sess-pi").unwrap().is_some());
 }
+
+#[test]
+fn init_reports_only_preexisting_configuration_as_unchanged() {
+    let temp = tempdir().unwrap();
+    for existing in [false, true] {
+        let out = cli(temp.path()).args(["config", "init"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).contains("already existed"),
+            existing
+        );
+    }
+}
