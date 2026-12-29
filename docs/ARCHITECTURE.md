@@ -77,7 +77,9 @@ A file is re-parsed when its size/mtime changes or when `PARSER_VERSION` is bump
 Parsing is parallelized with rayon; SQLite writes are sequential.
 
 **Global dedup:** duplicate usage events are stored once per file (composite
-primary key) and collapsed at query time with one row per `dedup_key`. This
+primary key) and collapsed after filtering with one row per `dedup_key`. A
+response present on two machines appears once in the combined total and
+once when either host is selected individually. This
 makes an incremental re-parse safe: if the same API response is present in two
 session files and one file is re-parsed, the other copy still provides the
 event.

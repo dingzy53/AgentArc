@@ -302,7 +302,7 @@ impl App {
 
     fn reload(&mut self) -> Result<()> {
         let filters = crate::index::Filters::default();
-        self.base_events = self.index.load_events(&filters)?;
+        self.base_events = self.index.load_event_candidates(&filters)?;
         self.base_sessions = self.index.load_sessions(&filters)?;
         self.all_hosts = self
             .base_sessions
@@ -341,6 +341,7 @@ impl App {
         let hosts = self.active_hosts();
         let agent_set: HashSet<Agent> = agents.iter().copied().collect();
         let host_set: HashSet<String> = hosts.iter().cloned().collect();
+        let mut seen = HashSet::new();
         self.visible_events = self
             .base_events
             .iter()
@@ -348,6 +349,7 @@ impl App {
                 agent_set.contains(&e.agent)
                     && host_set.contains(&e.host)
                     && start.is_none_or(|s| e.ts >= s)
+                    && seen.insert(e.dedup_key.as_str())
             })
             .cloned()
             .collect();

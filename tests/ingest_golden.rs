@@ -404,3 +404,28 @@ fn existing_host_relative_index_is_refreshed_in_place() {
         0
     );
 }
+
+#[test]
+fn select_hosts_before_collapsing_forked_usage() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let cfg = test_config(&archive);
+    for host in ["alpha", "beta"] {
+        let dir = archive.join("hosts").join(host).join("pi/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy("tests/fixtures/pi/basic.jsonl", dir.join("same.jsonl")).unwrap();
+    }
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert_eq!(index.load_events(&Filters::default()).unwrap().len(), 1);
+    for host in ["alpha", "beta"] {
+        let filtered = index
+            .load_events(&Filters {
+                hosts: Some(vec![host.into()]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(filtered.len(), 1, "missing duplicate on {host}");
+        assert_eq!(filtered[0].host, host);
+    }
+}

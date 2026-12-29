@@ -889,12 +889,19 @@ impl Index {
     // -----------------------------------------------------------------------
 
     pub fn load_events(&self, filters: &Filters) -> Result<Vec<UsageEvent>> {
+        let mut events = self.load_event_candidates(filters)?;
+        let mut seen = HashSet::new();
+        events.retain(|e| seen.insert(e.dedup_key.clone()));
+        Ok(events)
+    }
+
+    /// Keep copies until host and agent filtering is complete. The TUI
+    /// changes those filters in memory without re-reading SQLite.
+    pub(crate) fn load_event_candidates(&self, filters: &Filters) -> Result<Vec<UsageEvent>> {
         let mut sql = String::from(
             "SELECT u.dedup_key,u.agent,u.host,u.session_key,u.ts,u.model_raw,u.model,u.provider,
                     u.fresh_input,u.cache_read,u.cache_write_5m,u.cache_write_1h,u.output,u.reasoning,u.reported_cost_usd
              FROM usage u
-             JOIN (SELECT dedup_key, MIN(rowid) AS r FROM usage GROUP BY dedup_key) d
-               ON d.r = u.rowid
              WHERE 1=1",
         );
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
@@ -928,7 +935,7 @@ impl Index {
             sql.push_str(" AND u.model_raw = ?");
             vals.push(model.clone().into());
         }
-        sql.push_str(" ORDER BY u.ts");
+        sql.push_str(" ORDER BY u.ts, u.host, u.archive_path, u.rowid");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(vals), |r| {
             let agent: String = r.get(1)?;
