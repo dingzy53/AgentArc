@@ -159,7 +159,8 @@ Read these before changing parsers or the index:
 ## Releasing
 
 - The tag has no `v` prefix and must equal `version` in `Cargo.toml`.
-- `git tag 0.0.1 && git push --follow-tags origin main`.
+- Use the annotated tag command in `README.md`. Only annotated tags are
+  included by `git push --follow-tags origin main`.
 - `.github/workflows/release.yml` builds:
   - `x86_64-unknown-linux-musl` (static),
   - `aarch64-apple-darwin`,

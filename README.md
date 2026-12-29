@@ -291,7 +291,8 @@ Tags have no `v` prefix and must equal `version` in `Cargo.toml`.
 
 ```bash
 # bump version in Cargo.toml, refresh Cargo.lock with cargo build
-git tag 0.0.1
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+git tag -a "$version" -m "AgentArc $version"
 git push --follow-tags origin main
 ```
 
