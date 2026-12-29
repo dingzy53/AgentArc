@@ -238,3 +238,19 @@ fn sync_rejects_hosts_outside_their_subtree() {
         assert!(!archive.exists());
     }
 }
+
+#[test]
+fn cloud_guard_resolves_the_existing_parent_of_a_new_archive() {
+    let temp = tempdir().unwrap();
+    let cloud = temp.path().join("Dropbox");
+    fs::create_dir(&cloud).unwrap();
+    let link = temp.path().join("local");
+    std::os::unix::fs::symlink(&cloud, &link).unwrap();
+    let dest = link.join("new/archive");
+    let mut cfg = test_config(&dest, &temp.path().join("src"));
+    assert!(archive::run_sync(&cfg, &SyncOptions::default()).is_err());
+    assert!(!dest.exists());
+    cfg.allow_cloud_archive = true;
+    archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    assert!(cloud.join("new/archive/README.txt").exists());
+}

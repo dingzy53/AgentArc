@@ -275,6 +275,11 @@ impl Config {
     /// cloud-sync folder and `allow_cloud_archive` is not set.
     pub fn cloud_archive_reason(&self) -> Option<String> {
         let dir = self.archive_dir();
+        Self::cloud_reason_for(&dir)
+            .or_else(|| Self::cloud_reason_for(&util::resolved_path(&dir).ok()?))
+    }
+
+    fn cloud_reason_for(dir: &Path) -> Option<String> {
         for component in dir.components() {
             let name = component.as_os_str().to_string_lossy();
             let lower = name.to_ascii_lowercase();
@@ -288,7 +293,7 @@ impl Config {
                 return Some("archive_dir is inside ~/Library/CloudStorage".to_string());
             }
         }
-        let mut cur = Some(dir.as_path());
+        let mut cur = Some(dir);
         while let Some(p) = cur {
             if p.join(".stfolder").exists() {
                 return Some(format!(
@@ -306,7 +311,11 @@ impl Config {
         if host.is_empty() || host == "." || host == ".." || host.contains('/') {
             bail!("host_name must be a single directory name");
         }
-        if let Some(reason) = self.cloud_archive_reason() {
+        let dir = self.archive_dir();
+        let resolved = util::resolved_path(&dir)?;
+        if let Some(reason) =
+            Self::cloud_reason_for(&dir).or_else(|| Self::cloud_reason_for(&resolved))
+        {
             if !self.allow_cloud_archive {
                 bail!(
                     "{reason}; set allow_cloud_archive = true in the config once you are ready to sync"

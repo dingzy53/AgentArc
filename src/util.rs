@@ -29,6 +29,24 @@ pub fn expand_tilde(p: &str) -> PathBuf {
     }
 }
 
+/// Resolve symlinks even if the final archive directories do not exist yet.
+pub(crate) fn resolved_path(path: &Path) -> Result<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        if part == std::path::Component::ParentDir {
+            resolved.pop();
+            continue;
+        }
+        resolved.push(part);
+        match fs::symlink_metadata(&resolved) {
+            Ok(meta) if meta.is_symlink() => resolved = resolved.canonicalize()?,
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+    }
+    Ok(resolved)
+}
+
 pub fn config_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
         PathBuf::from(dir).join("agentarc")
