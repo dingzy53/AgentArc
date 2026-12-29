@@ -1092,6 +1092,9 @@ impl Index {
     }
 
     pub fn session(&self, key_or_prefix: &str) -> Result<Option<SessionInfo>> {
+        if key_or_prefix.is_empty() {
+            return Ok(None);
+        }
         let filter = Filters::default();
         let sessions = self.load_sessions(&filter)?;
         if let Some(exact) = sessions.iter().find(|s| s.key == key_or_prefix) {
@@ -1099,16 +1102,13 @@ impl Index {
         }
         // A full session id should win over its subagent transcripts (which
         // share the same id as a prefix).
-        if let Some(exact) = sessions
-            .iter()
-            .find(|s| s.session_id == key_or_prefix && !s.is_subagent)
-            .or_else(|| sessions.iter().find(|s| s.session_id == key_or_prefix))
-        {
-            return Ok(Some(exact.clone()));
+        let mut exact = sessions.iter().filter(|s| s.session_id == key_or_prefix);
+        if let Some(first) = exact.next() {
+            return Ok(exact.next().is_none().then(|| first.clone()));
         }
         let matches: Vec<&SessionInfo> = sessions
             .iter()
-            .filter(|s| s.session_id.starts_with(key_or_prefix) || s.key.contains(key_or_prefix))
+            .filter(|s| s.session_id.starts_with(key_or_prefix) || s.key.starts_with(key_or_prefix))
             .collect();
         Ok(match matches.len() {
             1 => Some(matches[0].clone()),

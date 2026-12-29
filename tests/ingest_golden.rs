@@ -536,3 +536,25 @@ fn newest_dsh_archive_replaces_older_usage_in_the_index() {
     let current = index.session("session-fixture").unwrap().unwrap();
     assert!(current.archive_path.ends_with("session.v10.jsonl.zstd"));
 }
+
+#[test]
+fn ambiguous_session_ids_and_non_prefixes_never_pick_an_export() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    for host in ["north", "south"] {
+        let folder = archive.join("hosts").join(host).join("pi/sessions");
+        fs::create_dir_all(&folder).unwrap();
+        fs::copy("tests/fixtures/pi/basic.jsonl", folder.join("s.jsonl")).unwrap();
+    }
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    index
+        .ingest(&test_config(&archive), &IngestOptions::default())
+        .unwrap();
+    assert!(index.session("sess-pi").unwrap().is_none());
+    assert!(index.session("orth:pi").unwrap().is_none());
+    assert!(index.session("").unwrap().is_none());
+    assert_eq!(
+        index.session("north:pi:sess-pi").unwrap().unwrap().host,
+        "north"
+    );
+}

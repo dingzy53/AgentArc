@@ -154,7 +154,8 @@ agentarc config path|init|edit
 
 `sync` prints a live single-line progress display on a TTY. `stats` filters dates
 in the configured timezone. `export` prints Markdown to stdout unless `-o` is
-given. Session ids and keys both work; a full session id is preferred over its
+given. Use the full session key from `stats --by session --json` when the same
+id appears on multiple hosts. A unique full id takes precedence over its
 subagent transcripts.
 
 ## Archive layout
