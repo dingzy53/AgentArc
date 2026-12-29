@@ -32,8 +32,9 @@ both become `~/...`).
 
 A source that disappears is marked `source_missing_since` in the host manifest;
 its archived copies are kept forever. A source that shrinks or is rewritten has
-its previous archived copy moved to `.versions/<agent>/<rel-path>.<UTC-timestamp>`
-before the new copy is installed.
+its previous archived copy saved to `.versions/<agent>/<rel-path>.<UTC-timestamp>`
+before the new copy is installed. Further rewrites in the same second add
+`.1`, `.2` and so on.
 
 ## Sync algorithm
 

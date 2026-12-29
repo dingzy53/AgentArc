@@ -853,14 +853,18 @@ impl Drop for TempGuard {
 
 fn version_copy(dest: &Path, host_dir: &Path, agent: Agent, rel: &Path) -> Result<(u64, String)> {
     let stamp = util::utc_stamp(util::now_ms());
-    let version_rel = Path::new(".versions")
+    let base = Path::new(".versions")
         .join(agent.archive_dir())
         .join(format!("{}.{}", rel.to_string_lossy(), stamp));
-    let target = host_dir.join(&version_rel);
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
+    let mut version_rel = base.clone();
+    let mut sequence = 0u64;
+    while host_dir.join(&version_rel).try_exists()? {
+        sequence += 1;
+        version_rel = base.with_extension(format!("{stamp}.{sequence}"));
     }
-    fs::rename(dest, &target)
+    // Keep the current archive readable until its replacement is ready.
+    let target = host_dir.join(&version_rel);
+    util::atomic_copy(dest, &target)
         .with_context(|| format!("versioning {} -> {}", dest.display(), target.display()))?;
     Ok((1, version_rel.to_string_lossy().to_string()))
 }

@@ -201,3 +201,23 @@ fn sqlite_sources_use_online_backup_and_version_on_shrink() {
         .collect();
     assert_eq!(versions.len(), 1);
 }
+
+#[test]
+fn rapid_rewrites_keep_every_snapshot() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("src");
+    fs::create_dir(&source).unwrap();
+    let archive = temp.path().join("archive");
+    let cfg = test_config(&archive, &source);
+    for text in ["first", "next", "new"] {
+        fs::write(source.join("session.jsonl"), text).unwrap();
+        let summary = archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+        assert!(summary.errors.is_empty());
+    }
+    let manifest = archive::Manifest::load(&archive, "testhost").unwrap();
+    let versions = &manifest.files.values().next().unwrap().versions;
+    assert_eq!(versions.len(), 2);
+    let host = archive.join("hosts/testhost");
+    assert_eq!(read(&host.join(&versions[0])), "first");
+    assert_eq!(read(&host.join(&versions[1])), "next");
+}
