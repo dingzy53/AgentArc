@@ -140,3 +140,16 @@ fn unpriced_csv_cost_is_empty_instead_of_zero() {
     assert_eq!(stdout.lines().nth(1).unwrap().split(',').nth(6), Some(""));
     assert!(String::from_utf8_lossy(&out.stderr).contains("no price"));
 }
+
+#[test]
+fn reindex_with_a_missing_archive_keeps_the_cache() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    pi_session(home, "one");
+    assert!(cli(home).arg("reindex").status().unwrap().success());
+    fs::rename(home.join("AgentArchive"), home.join("saved")).unwrap();
+    let result = cli(home).arg("reindex").output().unwrap();
+    assert!(!result.status.success());
+    let idx = agentarc::index::Index::open(&home.join(".cache/agentarc/index.sqlite")).unwrap();
+    assert!(idx.session("one:pi:sess-pi").unwrap().is_some());
+}

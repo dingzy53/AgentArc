@@ -1417,6 +1417,15 @@ fn read_codex_threads(
 
 /// Delete and recreate the index from the archive (all hosts).
 pub fn rebuild(cfg: &Config) -> Result<IngestStats> {
+    let archive = cfg.archive_dir();
+    if !archive.is_dir() {
+        anyhow::bail!("archive {} is unavailable", archive.display());
+    }
+    let hosts_dir = archive.join("hosts");
+    util::check_archive_path(&archive, &hosts_dir)?;
+    if hosts_dir.try_exists()? {
+        std::fs::read_dir(hosts_dir)?;
+    }
     let path = cfg.index_path();
     if path.exists() {
         let _ = std::fs::remove_file(&path);
