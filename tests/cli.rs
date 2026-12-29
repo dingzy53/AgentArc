@@ -59,3 +59,24 @@ fn exports_are_private_and_do_not_follow_symlinks() {
     assert!(output.symlink_metadata().unwrap().is_file());
     assert_eq!(output.metadata().unwrap().permissions().mode() & 0o077, 0);
 }
+
+#[test]
+fn failed_backups_exit_unsuccessfully_even_without_indexing() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path().join(".gemini/antigravity-cli/conversations");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("invalid.db"),
+        b"this is not a valid SQLite database",
+    )
+    .unwrap();
+    for extra in [Some("--no-index"), None] {
+        let output = cli(temp.path())
+            .args(["sync", "--agent", "antigravity-cli"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("invalid.db"));
+    }
+}

@@ -1415,6 +1415,12 @@ fn run_sync_job(cfg: Config, tx: Sender<SyncUpdate>) {
         let _ = tx_progress.send(SyncUpdate::Sync(p.clone()));
     });
     match result {
+        Ok(summary) if !summary.errors.is_empty() => {
+            let _ = tx.send(SyncUpdate::Finished {
+                ok: false,
+                message: format!("sync incomplete: {}", summary.errors[0]),
+            });
+        }
         Ok(summary) => run_index_job(cfg, tx, Some(summary.summary_line())),
         Err(e) => {
             let _ = tx.send(SyncUpdate::Finished {

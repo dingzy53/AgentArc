@@ -230,10 +230,10 @@ fn cmd_sync(cfg: Config, dry_run: bool, agent: Option<String>, no_index: bool) -
     }
     println!("{}", summary.summary_line());
     if !summary.errors.is_empty() {
-        eprintln!("{} warning(s):", summary.errors.len());
         for e in summary.errors.iter().take(20) {
             eprintln!("  - {e}");
         }
+        bail!("sync incomplete: {} error(s)", summary.errors.len());
     }
     if summary.sources_missing > 0 {
         println!(
