@@ -166,3 +166,21 @@ fn init_reports_only_preexisting_configuration_as_unchanged() {
         );
     }
 }
+
+#[test]
+fn a_broken_config_can_be_located_and_opened_for_repair() {
+    let temp = tempdir().unwrap();
+    let config = temp.path().join("broken.toml");
+    fs::write(&config, "[invalid").unwrap();
+    for action in ["path", "edit"] {
+        let out = cli(temp.path())
+            .env("AGENTARC_CONFIG", &config)
+            .env("EDITOR", "/bin/cat")
+            .args(["config", action])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains(config.to_str().unwrap()));
+    }
+    assert_eq!(fs::read_to_string(config).unwrap(), "[invalid");
+}

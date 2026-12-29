@@ -112,7 +112,11 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let cfg = Config::load()?;
+    // Finding or editing a broken configuration must not require parsing it.
+    let cfg = match &cli.command {
+        Some(Command::Config { .. }) => Config::default(),
+        _ => Config::load()?,
+    };
     match cli.command {
         None => tui::run(cfg),
         Some(Command::Sync {
