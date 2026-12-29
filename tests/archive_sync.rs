@@ -268,3 +268,21 @@ fn never_write_an_archive_inside_a_source_tree() {
     assert!(archive::run_sync(&cfg, &SyncOptions::default()).is_err());
     assert!(!dest.exists());
 }
+
+#[test]
+fn symlinks_inside_the_archive_cannot_redirect_writes() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("source");
+    let dest = temp.path().join("archive");
+    let outside = temp.path().join("elsewhere");
+    let agent = dest.join("hosts/testhost/claude");
+    for dir in [&source, &agent, &outside] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(source.join("test.jsonl"), "session").unwrap();
+    fs::write(outside.join("test.jsonl"), "unrelated").unwrap();
+    std::os::unix::fs::symlink(&outside, agent.join("projects")).unwrap();
+    let cfg = test_config(&dest, &source);
+    assert!(archive::run_sync(&cfg, &SyncOptions::default()).is_err());
+    assert_eq!(read(&outside.join("test.jsonl")), "unrelated");
+}

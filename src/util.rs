@@ -47,6 +47,26 @@ pub(crate) fn resolved_path(path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
+/// The configured root may be a link. Entries inside an archive must stay
+/// under that root, even when a synced directory contains symlinks.
+pub(crate) fn check_archive_path(root: &Path, path: &Path) -> Result<()> {
+    let mut current = root.to_path_buf();
+    for part in path.strip_prefix(root)?.components() {
+        let std::path::Component::Normal(name) = part else {
+            anyhow::bail!("invalid archive path: {}", path.display());
+        };
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.is_symlink() => {
+                anyhow::bail!("symlink inside archive: {}", current.display())
+            }
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn config_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
         PathBuf::from(dir).join("agentarc")

@@ -548,6 +548,7 @@ where
     cfg.ensure_archive_safe()?;
     let archive = cfg.archive_dir();
     let host = cfg.host_name();
+    util::check_archive_path(&archive, &Manifest::path(&archive, &host))?;
     let mut summary = SyncSummary {
         host: host.clone(),
         archive: archive.clone(),
@@ -593,6 +594,8 @@ where
             elapsed_ms: started.elapsed().as_millis(),
         });
         let key = file.src.to_string_lossy().to_string();
+        let dest = host_dir.join(file.agent.archive_dir()).join(&file.rel);
+        util::check_archive_path(&host_dir, &dest)?;
         seen.insert(key.clone());
         let counts = summary.per_agent.entry(file.agent).or_default();
         let (size, mtime_ns, inode) = match source_identity(&file.src, file.kind) {
@@ -608,8 +611,6 @@ where
                 continue;
             }
         }
-        let dest = host_dir.join(file.agent.archive_dir()).join(&file.rel);
-
         if opts.dry_run {
             counts.new += 1;
             continue;
@@ -857,6 +858,7 @@ fn version_copy(dest: &Path, host_dir: &Path, agent: Agent, rel: &Path) -> Resul
         .join(format!("{}.{}", rel.to_string_lossy(), stamp));
     let mut version_rel = base.clone();
     let mut sequence = 0u64;
+    util::check_archive_path(host_dir, &host_dir.join(&base))?;
     while host_dir.join(&version_rel).try_exists()? {
         sequence += 1;
         version_rel = base.with_extension(format!("{stamp}.{sequence}"));

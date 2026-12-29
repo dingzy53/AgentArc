@@ -317,10 +317,7 @@ impl Config {
         for agent in self.enabled_agents() {
             for root in self.source_roots(agent) {
                 let source = util::resolved_path(&root)?;
-                if resolved.starts_with(&source)
-                    || source.starts_with(&subtree)
-                    || subtree.starts_with(&source)
-                {
+                if source.starts_with(&subtree) || subtree.starts_with(&source) {
                     bail!("archive overlaps a source directory: {}", root.display());
                 }
             }
