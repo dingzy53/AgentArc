@@ -325,9 +325,10 @@ impl Index {
         let mut source_map: HashMap<(String, String, String), String> = HashMap::new();
         let mut hosts: Vec<String> = Vec::new();
         let hosts_dir = archive.join("hosts");
-        if hosts_dir.is_dir() {
-            for e in std::fs::read_dir(&hosts_dir)?.flatten() {
-                if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+        if hosts_dir.try_exists()? {
+            for e in std::fs::read_dir(&hosts_dir)? {
+                let e = e?;
+                if !e.file_type()?.is_dir() {
                     continue;
                 }
                 let host = e.file_name().to_string_lossy().to_string();
@@ -352,7 +353,8 @@ impl Index {
         for host in &hosts {
             let host_dir = hosts_dir.join(host);
             for entry in WalkDir::new(&host_dir).follow_links(false) {
-                let Ok(entry) = entry else { continue };
+                // A partial traversal is not proof the unseen files were removed.
+                let entry = entry?;
                 if !entry.file_type().is_file() {
                     continue;
                 }

@@ -610,3 +610,22 @@ fn codex_rate_limit_events_do_not_reset_cumulative_usage() {
     assert_eq!(parsed.usage.iter().map(|e| e.total()).sum::<i64>(), 18);
     assert_eq!(parsed.raw_usage_count, 3);
 }
+
+#[test]
+fn an_unreadable_host_tree_does_not_prune_indexed_sessions() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let hosts = archive.join("hosts");
+    let dir = hosts.join("alpha/pi/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy("tests/fixtures/pi/basic.jsonl", dir.join("log.jsonl")).unwrap();
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert!(index.session("alpha:pi:sess-pi").unwrap().is_some());
+    fs::rename(&hosts, archive.join("saved")).unwrap();
+    fs::write(&hosts, "unreadable as a directory").unwrap();
+    let result = index.ingest(&cfg, &IngestOptions::default());
+    assert!(index.session("alpha:pi:sess-pi").unwrap().is_some());
+    assert!(result.is_err());
+}
