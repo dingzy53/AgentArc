@@ -108,6 +108,15 @@ fn test_config(archive: &Path) -> Config {
 }
 
 #[test]
+fn index_starts_with_private_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("index.sqlite");
+    let _index = Index::open(&path).unwrap();
+    assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+}
+
+#[test]
 fn indexes_every_adapter_with_global_dedup() {
     let temp = tempdir().unwrap();
     let archive = temp.path().join("archive");

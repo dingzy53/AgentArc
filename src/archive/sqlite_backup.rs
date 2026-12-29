@@ -36,7 +36,8 @@ pub fn backup_to(src: &Path, dest: &Path) -> Result<u64> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::File::create_new(dest).with_context(|| format!("reserving snapshot {}", dest.display()))?;
+    crate::util::create_private(dest)
+        .with_context(|| format!("reserving snapshot {}", dest.display()))?;
     let result = backup_reserved(src, dest);
     if result.is_err() {
         let _ = fs::remove_file(dest);

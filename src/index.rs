@@ -188,6 +188,16 @@ impl Index {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        match util::create_private(path) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !path.symlink_metadata()?.is_file() {
+                    anyhow::bail!("expected a regular index file: {}", path.display());
+                }
+                util::restrict_permissions(path);
+            }
+            Err(err) => return Err(err.into()),
+        }
         let conn =
             Connection::open(path).with_context(|| format!("opening index {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;

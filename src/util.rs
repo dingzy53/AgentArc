@@ -386,6 +386,16 @@ fn temp_path_for(path: &Path) -> PathBuf {
     path.with_file_name(tmp)
 }
 
+/// Apply permissions at creation, before any private bytes reach disk.
+pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
 /// Write bytes atomically: temp file in the same directory, fsync, rename.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
@@ -394,10 +404,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let tmp = temp_path_for(path);
     {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
+        let mut f = create_private(&tmp)
             .with_context(|| format!("creating temporary file {}", tmp.display()))?;
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -413,11 +420,7 @@ pub fn atomic_copy(src: &Path, dest: &Path) -> Result<u64> {
     }
     let tmp = temp_path_for(dest);
     let mut input = File::open(src).with_context(|| format!("opening {}", src.display()))?;
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .with_context(|| format!("creating {}", tmp.display()))?;
+    let mut output = create_private(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
     let n = std::io::copy(&mut input, &mut output)?;
     output.sync_all()?;
     fs::rename(&tmp, dest)?;
@@ -504,6 +507,14 @@ pub fn utc_stamp(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_files_are_private_before_rename() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = create_private(&dir.path().join("test.tmp")).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
 
     #[test]
     fn normalizes_home_paths() {
