@@ -220,16 +220,16 @@ fn extract_usage(blob: &[u8]) -> Option<AgUsage> {
     let stats = protowire::message(&msg, 4).or_else(|| protowire::message(&top, 4))?;
     let input = protowire::varint_field(&stats, 2).unwrap_or(0) as i64;
     let output = protowire::varint_field(&stats, 3).unwrap_or(0) as i64;
-    if input == 0 && output == 0 {
-        return None;
-    }
     let thinking = protowire::varint_field(&stats, 9).unwrap_or(0) as i64;
     let response_output = protowire::varint_field(&stats, 10).unwrap_or(0) as i64;
     let output = if output > 0 {
         output
     } else {
-        thinking + response_output
+        thinking.checked_add(response_output)?
     };
+    if input == 0 && output == 0 {
+        return None;
+    }
     Some(AgUsage {
         model_id: protowire::str_field(&msg, 19)
             .or_else(|| protowire::str_field(&top, 19))
@@ -613,5 +613,12 @@ mod tests {
     #[test]
     fn malformed_sqlite_time_does_not_split_utf8() {
         assert_eq!(parse_sqlite_time("2026-08-14 05:16:3界"), None);
+    }
+
+    #[test]
+    fn counts_output_when_only_thinking_and_response_are_reported() {
+        // Stats field 4 contains fields 9 (thinking) and 10 (response).
+        let usage = extract_usage(&[0x22, 4, 0x48, 3, 0x50, 5]).unwrap();
+        assert_eq!((usage.input, usage.output, usage.thinking), (0, 8, 3));
     }
 }
