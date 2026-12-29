@@ -500,3 +500,39 @@ fn changing_archive_root_does_not_reuse_another_archives_sessions() {
         assert_eq!(sessions[0].session_id, name);
     }
 }
+
+#[test]
+fn newest_dsh_archive_replaces_older_usage_in_the_index() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let session = archive.join("hosts/testhost/dsh/sessions/a/session-fixture");
+    fs::create_dir_all(&session).unwrap();
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    let data = include_str!("fixtures/dsh/basic.jsonl");
+    for (name, step) in [("session.jsonl.zstd", 1), ("session.v10.jsonl.zstd", 2)] {
+        let text = data.replace("\"step\":1", &format!("\"step\":{step}"));
+        fs::write(
+            session.join(name),
+            zstd::stream::encode_all(text.as_bytes(), 3).unwrap(),
+        )
+        .unwrap();
+        index
+            .ingest(
+                &cfg,
+                &IngestOptions {
+                    agents: Some(vec![Agent::Dsh]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let events = index.load_events(&Filters::default()).unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].dedup_key.ends_with(&format!(":{step}")));
+    }
+    assert!(session.join("session.jsonl.zstd").exists());
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert_eq!(index.counts().unwrap(), (1, 1, 1, 1));
+    let current = index.session("session-fixture").unwrap().unwrap();
+    assert!(current.archive_path.ends_with("session.v10.jsonl.zstd"));
+}

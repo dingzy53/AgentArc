@@ -328,6 +328,7 @@ impl Index {
         }
 
         let mut seen: HashSet<String> = HashSet::new();
+        let mut superseded = HashSet::new();
         let mut tasks: Vec<ParseTask> = Vec::new();
         for host in &hosts {
             let host_dir = hosts_dir.join(host);
@@ -365,6 +366,10 @@ impl Index {
                 let agent_rel = comps.as_path().to_string_lossy().to_string();
                 let archive_rel = rel_str.clone();
                 let file_key = format!("hosts/{host}/{archive_rel}");
+                if agent == Agent::Dsh && has_newer_dsh_version(path)? {
+                    superseded.insert(file_key);
+                    continue;
+                }
                 seen.insert(file_key.clone());
 
                 let meta = match std::fs::metadata(path) {
@@ -486,11 +491,10 @@ impl Index {
             }
         }
 
-        // Drop index rows for archive files that no longer exist. Never prune
-        // after a filtered ingest: an agent/host filter would otherwise delete
-        // the rows of every other agent.
-        if opts.agents.is_none() && opts.hosts.is_none() {
-            self.prune_missing(&seen)?;
+        // A filtered scan only retires versions positively identified as older.
+        let full_scan = opts.agents.is_none() && opts.hosts.is_none();
+        if full_scan || !superseded.is_empty() {
+            self.prune_missing(&seen, &superseded, full_scan)?;
         }
         let post_done = self
             .get_meta("post_process_version")
@@ -747,14 +751,19 @@ impl Index {
         Ok(())
     }
 
-    fn prune_missing(&self, seen: &HashSet<String>) -> Result<()> {
+    fn prune_missing(
+        &self,
+        seen: &HashSet<String>,
+        superseded: &HashSet<String>,
+        full_scan: bool,
+    ) -> Result<()> {
         let mut stmt = self.conn.prepare("SELECT host, archive_path FROM files")?;
         let rows: Vec<(String, String)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         drop(stmt);
         for (host, path) in rows {
-            if !seen.contains(&path) {
+            if (full_scan && !seen.contains(&path)) || superseded.contains(&path) {
                 let prefix = format!("hosts/{host}/");
                 let rel = path.strip_prefix(&prefix).unwrap_or(&path);
                 if rel == "codex/state.sqlite" {
@@ -1310,6 +1319,21 @@ struct AgMetaRow {
     end_ms: i64,
     layout: String,
     parent_conversation_id: Option<String>,
+}
+
+fn has_newer_dsh_version(path: &Path) -> Result<bool> {
+    let Some(version) = archive::dsh_version(path) else {
+        return Ok(false);
+    };
+    for entry in std::fs::read_dir(path.parent().context("missing DSH session directory")?)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && archive::dsh_version(&entry.path()).is_some_and(|v| v > version)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn strip_ide_prefix(rel: &str) -> &str {

@@ -124,8 +124,9 @@ zero while tokens > 0, fall back to the pricing table.
 
 - `~/.dsh/sessions/--<cwd-slug>--/session-<uuid>/session.v4.jsonl.zstd` (current)
 - older `session.jsonl.zstd` (v0)
-- If both exist in one session directory, only the highest version is archived
-  and indexed.
+- If both exist in one session directory, sync copies the highest version.
+  Older files already in the archive remain available for restore. The index
+  counts only the highest version in each directory.
 
 **Container**
 

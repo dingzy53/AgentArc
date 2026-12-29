@@ -222,6 +222,20 @@ fn discover_simple(cfg: &Config, agent: Agent, prefix: &str, out: &mut Discovery
     }
 }
 
+pub(crate) fn dsh_version(path: &Path) -> Option<u32> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name
+        .strip_suffix(".jsonl.zstd")
+        .or_else(|| name.strip_suffix(".jsonl.zst"))?;
+    let session = stem.strip_prefix("session")?;
+    Some(
+        session
+            .strip_prefix(".v")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
+    )
+}
+
 fn discover_dsh(cfg: &Config, out: &mut Discovery) {
     for root in cfg.source_roots(Agent::Dsh) {
         if !root.is_dir() {
@@ -236,15 +250,9 @@ fn discover_dsh(cfg: &Config, out: &mut Discovery) {
                 continue;
             }
             let path = entry.path();
-            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if !name.starts_with("session") || !name.ends_with(".jsonl.zstd") {
+            let Some(version) = dsh_version(path) else {
                 continue;
-            }
-            let version = name
-                .strip_prefix("session.v")
-                .and_then(|s| s.split('.').next())
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
+            };
             let dir = path.parent().unwrap_or(&root).to_path_buf();
             match by_dir.get(&dir) {
                 Some((v, _)) if *v >= version => {}
