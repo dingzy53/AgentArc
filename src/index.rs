@@ -521,8 +521,11 @@ impl Index {
             .get_meta("post_process_version")
             .and_then(|v| v.parse::<i64>().ok())
             == Some(POST_PROCESS_VERSION);
-        if changed || opts.force || !post_done {
-            self.post_process(cfg)?;
+        let aliases = serde_json::to_string(&cfg.projects.aliases)?;
+        let aliases_changed = self.get_meta("project_aliases").as_deref() != Some(&aliases);
+        if changed || opts.force || !post_done || aliases_changed {
+            self.post_process(cfg, aliases_changed)?;
+            self.set_meta("project_aliases", &aliases)?;
             self.set_meta("post_process_version", &POST_PROCESS_VERSION.to_string())?;
         }
         stats.duration_ms = started.elapsed().as_millis();
@@ -810,7 +813,7 @@ impl Index {
         Ok(())
     }
 
-    fn post_process(&mut self, cfg: &Config) -> Result<()> {
+    fn post_process(&mut self, cfg: &Config, aliases_changed: bool) -> Result<()> {
         // Antigravity: apply summary metadata (title/cwd/time) to parsed
         // conversations, and create sessions for conversations we only know
         // from the summary index.
@@ -888,10 +891,12 @@ impl Index {
             )?;
         }
 
-        // Any session with a cwd but no project (e.g. metadata supplied later).
-        let mut stmt = self
-            .conn
-            .prepare("SELECT key, cwd FROM sessions WHERE project='' AND cwd IS NOT NULL")?;
+        // Revisit cached project names when aliases are edited or removed.
+        let mut stmt = self.conn.prepare(if aliases_changed {
+            "SELECT key, cwd FROM sessions WHERE cwd IS NOT NULL"
+        } else {
+            "SELECT key, cwd FROM sessions WHERE project='' AND cwd IS NOT NULL"
+        })?;
         let rows: Vec<(String, String)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .filter_map(|r| r.ok())

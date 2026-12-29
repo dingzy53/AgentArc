@@ -629,3 +629,25 @@ fn an_unreadable_host_tree_does_not_prune_indexed_sessions() {
     assert!(index.session("alpha:pi:sess-pi").unwrap().is_some());
     assert!(result.is_err());
 }
+
+#[test]
+fn alias_edits_apply_even_to_unchanged_sessions() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let dir = archive.join("hosts/testhost/pi/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy("tests/fixtures/pi/basic.jsonl", dir.join("log.jsonl")).unwrap();
+    let mut cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    for expected in ["fixture-project", "renamed", "~/proj"] {
+        index.ingest(&cfg, &IngestOptions::default()).unwrap();
+        let session = index.session("testhost:pi:sess-pi").unwrap().unwrap();
+        assert_eq!(session.project, expected);
+        cfg.projects.aliases.clear();
+        if expected == "fixture-project" {
+            cfg.projects
+                .aliases
+                .insert("~/proj".to_string(), "renamed".to_string());
+        }
+    }
+}
