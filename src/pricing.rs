@@ -164,12 +164,12 @@ impl Pricing {
     }
 
     pub fn is_stale(&self) -> bool {
-        let Some(mtime) = self.fetched_at else {
-            return true;
-        };
         if self.refresh_days == 0 {
             return false;
         }
+        let Some(mtime) = self.fetched_at else {
+            return true;
+        };
         util::now_ms() - mtime > (self.refresh_days as i64) * 86_400_000
     }
 

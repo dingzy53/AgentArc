@@ -212,3 +212,11 @@ fn session_groups_are_unique_exportable_keys_including_unicode_ids() {
         assert_eq!(row.sessions, 1);
     }
 }
+
+#[test]
+fn zero_refresh_days_disables_downloads_without_a_cache() {
+    let mut cfg = Config::default();
+    cfg.pricing.refresh_days = 0;
+    let pricing = Pricing::from_parts(&cfg, TABLE);
+    assert!(!pricing.is_stale());
+}

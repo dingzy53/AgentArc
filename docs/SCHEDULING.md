@@ -43,12 +43,9 @@ journalctl --user -u agentarc-sync.service -n 100
 The provided timer runs daily with a 5-minute randomized delay and
 `Persistent=true`, so a missed run happens after the next boot/login.
 
-`agentarc` can auto-refresh pricing during a scheduled sync. If you want the
-timer to stay fully offline, uncomment this line in the service:
-
-```ini
-Environment=AGENTARC_OFFLINE=1
-```
+The scheduled `sync` command does not fetch prices. The TUI and `stats`
+can refresh them automatically. Set `pricing.refresh_days = 0` to disable
+automatic refresh even before the first download.
 
 ## macOS / launchd
 
