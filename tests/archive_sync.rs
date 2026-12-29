@@ -383,3 +383,23 @@ fn sqlite_snapshot_reads_live_wal_without_creating_sidecars_on_idle_sources() {
     assert_eq!(archive::sqlite_backup::backup_to(&src, &idle).unwrap(), 1);
     no_sidecars();
 }
+
+#[test]
+fn two_source_roots_cannot_overwrite_the_same_archive_file() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let first = temp.path().join("one");
+    let second = temp.path().join("two");
+    let mut cfg = test_config(&archive, &first);
+    cfg.sources.claude.paths.push(second.display().to_string());
+    for root in [&first, &second] {
+        fs::create_dir_all(root).unwrap();
+        fs::write(root.join("same.jsonl"), root.display().to_string()).unwrap();
+    }
+    assert!(archive::run_sync(&cfg, &SyncOptions::default()).is_err());
+    assert!(
+        !archive
+            .join("hosts/testhost/claude/projects/same.jsonl")
+            .exists()
+    );
+}

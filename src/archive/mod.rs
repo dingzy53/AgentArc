@@ -577,6 +577,22 @@ where
     summary.errors.extend(discovery.errors);
 
     let host_dir = archive.join("hosts").join(&host);
+    // Multiple configured roots share a destination namespace per agent.
+    // A collision would leave two manifest entries pointing at one copy.
+    let mut destinations = BTreeMap::new();
+    for file in &discovery.files {
+        let dest = host_dir.join(file.agent.archive_dir()).join(&file.rel);
+        if let Some(previous) = destinations.insert(dest.clone(), &file.src) {
+            if previous != &file.src {
+                bail!(
+                    "{} and {} both map to {}",
+                    previous.display(),
+                    file.src.display(),
+                    dest.display()
+                );
+            }
+        }
+    }
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut processed = 0u64;
     let total_files = discovery.files.len() as u64;
