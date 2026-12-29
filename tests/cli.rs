@@ -38,3 +38,24 @@ fn exporting_a_copy_counts_usage_in_that_session() {
             .contains("| total tokens | 425 |")
     );
 }
+
+#[test]
+fn exports_are_private_and_do_not_follow_symlinks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    pi_session(home, "one");
+    let original = home.join("original");
+    let output = home.join("export.md");
+    fs::write(&original, "preserve").unwrap();
+    symlink(&original, &output).unwrap();
+    let result = cli(home)
+        .args(["export", "one:pi:sess-pi", "-o"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(fs::read_to_string(original).unwrap(), "preserve");
+    assert!(output.symlink_metadata().unwrap().is_file());
+    assert_eq!(output.metadata().unwrap().permissions().mode() & 0o077, 0);
+}

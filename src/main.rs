@@ -497,7 +497,8 @@ fn cmd_export(
     );
     match output {
         Some(path) => {
-            std::fs::write(&path, md).with_context(|| format!("writing {}", path.display()))?;
+            util::atomic_write(&path, md.as_bytes())
+                .with_context(|| format!("writing {}", path.display()))?;
             println!("exported {} → {}", session.key, path.display());
         }
         None => {
