@@ -202,6 +202,9 @@ fn discover_codex(cfg: &Config, out: &mut Discovery) -> Result<()> {
                 continue;
             };
             let Ok(n) = num.parse::<u64>() else { continue };
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
             if best.as_ref().is_none_or(|(b, _)| n > *b) {
                 best = Some((n, entry.path()));
             }

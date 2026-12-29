@@ -93,3 +93,28 @@ fn index_failures_are_reported_by_sync_and_reindex() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("state.sqlite"));
     }
 }
+
+#[test]
+fn codex_state_links_are_skipped_like_session_links() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let dir = home.join(".codex");
+    fs::create_dir_all(&dir).unwrap();
+    let target = home.join("unrelated.sqlite");
+    rusqlite::Connection::open(&target)
+        .unwrap()
+        .execute("CREATE TABLE private(value)", [])
+        .unwrap();
+    std::os::unix::fs::symlink(target, dir.join("state_99.sqlite")).unwrap();
+    let output = cli(home)
+        .args(["sync", "--agent", "codex", "--no-index"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !walkdir::WalkDir::new(home.join("AgentArchive"))
+            .into_iter()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name() == "state.sqlite")
+    );
+}
