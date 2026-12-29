@@ -403,3 +403,14 @@ fn two_source_roots_cannot_overwrite_the_same_archive_file() {
             .exists()
     );
 }
+
+#[test]
+fn a_misconfigured_source_is_not_an_empty_successful_scan() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("projects");
+    let cfg = test_config(&temp.path().join("archive"), &root);
+    assert!(archive::discover(&cfg, &[Agent::Claude]).errors.is_empty());
+    fs::write(&root, "file instead of a directory").unwrap();
+    let scan = archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    assert!(!scan.errors.is_empty());
+}

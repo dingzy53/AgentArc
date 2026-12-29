@@ -72,17 +72,29 @@ pub fn discover(cfg: &Config, agents: &[Agent]) -> Discovery {
         if !cfg.source_config(agent).enabled {
             continue;
         }
-        match agent {
+        let result = match agent {
             Agent::Claude => discover_claude(cfg, &mut out),
             Agent::Codex => discover_codex(cfg, &mut out),
             Agent::Pi => discover_simple(cfg, agent, "sessions", &mut out),
             Agent::Dsh => discover_dsh(cfg, &mut out),
             Agent::AntigravityCli => discover_antigravity(cfg, agent, false, &mut out),
             Agent::AntigravityIde => discover_antigravity(cfg, agent, true, &mut out),
+        };
+        if let Err(err) = result {
+            out.errors.push(format!("{}: {err:#}", agent.as_str()));
         }
     }
     out.files.sort_by(|a, b| a.src.cmp(&b.src));
     out
+}
+
+fn source_dir_exists(root: &Path) -> Result<bool> {
+    match fs::metadata(root) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => bail!("expected a source directory: {}", root.display()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).with_context(|| format!("checking {}", root.display())),
+    }
 }
 
 fn walk_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
@@ -115,13 +127,13 @@ fn push_file(out: &mut Discovery, agent: Agent, src: PathBuf, rel: PathBuf) {
     });
 }
 
-fn discover_claude(cfg: &Config, out: &mut Discovery) {
+fn discover_claude(cfg: &Config, out: &mut Discovery) -> Result<()> {
     for root in cfg.source_roots(Agent::Claude) {
-        if !root.is_dir() {
+        if !source_dir_exists(&root)? {
             continue;
         }
         for entry in walk_files(&root) {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -140,11 +152,12 @@ fn discover_claude(cfg: &Config, out: &mut Discovery) {
             );
         }
     }
+    Ok(())
 }
 
-fn discover_codex(cfg: &Config, out: &mut Discovery) {
+fn discover_codex(cfg: &Config, out: &mut Discovery) -> Result<()> {
     for root in cfg.source_roots(Agent::Codex) {
-        if !root.is_dir() {
+        if !source_dir_exists(&root)? {
             continue;
         }
         let label = root
@@ -152,7 +165,7 @@ fn discover_codex(cfg: &Config, out: &mut Discovery) {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "sessions".to_string());
         for entry in walk_files(&root) {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -174,39 +187,39 @@ fn discover_codex(cfg: &Config, out: &mut Discovery) {
     // state_*.sqlite holds thread titles/cwd/tokens_used. Archive the highest
     // numbered snapshot under codex/state.sqlite.
     if !cfg.source_config(Agent::Codex).enabled {
-        return;
+        return Ok(());
     }
     let home = cfg.codex_home();
-    if home.is_dir() {
+    if source_dir_exists(&home)? {
         let mut best: Option<(u64, PathBuf)> = None;
-        if let Ok(rd) = fs::read_dir(&home) {
-            for entry in rd.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let Some(rest) = name.strip_prefix("state_") else {
-                    continue;
-                };
-                let Some(num) = rest.strip_suffix(".sqlite") else {
-                    continue;
-                };
-                let Ok(n) = num.parse::<u64>() else { continue };
-                if best.as_ref().is_none_or(|(b, _)| n > *b) {
-                    best = Some((n, entry.path()));
-                }
+        for entry in fs::read_dir(&home)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(rest) = name.strip_prefix("state_") else {
+                continue;
+            };
+            let Some(num) = rest.strip_suffix(".sqlite") else {
+                continue;
+            };
+            let Ok(n) = num.parse::<u64>() else { continue };
+            if best.as_ref().is_none_or(|(b, _)| n > *b) {
+                best = Some((n, entry.path()));
             }
         }
         if let Some((_n, path)) = best {
             push_file(out, Agent::Codex, path, PathBuf::from("state.sqlite"));
         }
     }
+    Ok(())
 }
 
-fn discover_simple(cfg: &Config, agent: Agent, prefix: &str, out: &mut Discovery) {
+fn discover_simple(cfg: &Config, agent: Agent, prefix: &str, out: &mut Discovery) -> Result<()> {
     for root in cfg.source_roots(agent) {
-        if !root.is_dir() {
+        if !source_dir_exists(&root)? {
             continue;
         }
         for entry in walk_files(&root) {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -220,6 +233,7 @@ fn discover_simple(cfg: &Config, agent: Agent, prefix: &str, out: &mut Discovery
             push_file(out, agent, path.to_path_buf(), Path::new(prefix).join(rel));
         }
     }
+    Ok(())
 }
 
 pub(crate) fn dsh_version(path: &Path) -> Option<u32> {
@@ -236,16 +250,16 @@ pub(crate) fn dsh_version(path: &Path) -> Option<u32> {
     )
 }
 
-fn discover_dsh(cfg: &Config, out: &mut Discovery) {
+fn discover_dsh(cfg: &Config, out: &mut Discovery) -> Result<()> {
     for root in cfg.source_roots(Agent::Dsh) {
-        if !root.is_dir() {
+        if !source_dir_exists(&root)? {
             continue;
         }
         // One session directory may hold both session.jsonl.zstd (v0) and
         // session.v4.jsonl.zstd. Archive/index only the highest version.
         let mut by_dir: BTreeMap<PathBuf, (u32, PathBuf)> = BTreeMap::new();
         for entry in walk_files(&root) {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -273,11 +287,12 @@ fn discover_dsh(cfg: &Config, out: &mut Discovery) {
             );
         }
     }
+    Ok(())
 }
 
-fn discover_antigravity(cfg: &Config, agent: Agent, ide: bool, out: &mut Discovery) {
+fn discover_antigravity(cfg: &Config, agent: Agent, ide: bool, out: &mut Discovery) -> Result<()> {
     for root in cfg.source_roots(agent) {
-        if !root.is_dir() {
+        if !source_dir_exists(&root)? {
             continue;
         }
         // Prefix with the root's name for the IDE because both the unified and
@@ -290,7 +305,7 @@ fn discover_antigravity(cfg: &Config, agent: Agent, ide: bool, out: &mut Discove
             String::new()
         };
         for entry in walk_files(&root) {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -309,6 +324,7 @@ fn discover_antigravity(cfg: &Config, agent: Agent, ide: bool, out: &mut Discove
             push_file(out, agent, path.to_path_buf(), full_rel);
         }
     }
+    Ok(())
 }
 
 fn is_antigravity_artifact(rel: &Path) -> bool {
