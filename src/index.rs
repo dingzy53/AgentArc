@@ -179,6 +179,24 @@ pub struct IngestStats {
     pub duration_ms: u128,
 }
 
+impl IngestStats {
+    pub fn ensure_complete(&self) -> Result<()> {
+        if !self.errors.is_empty() {
+            anyhow::bail!(
+                "index incomplete ({} errors): {}",
+                self.errors.len(),
+                self.errors
+                    .iter()
+                    .take(20)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
+        Ok(())
+    }
+}
+
 pub struct Index {
     conn: Connection,
     pub path: PathBuf,

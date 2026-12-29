@@ -1449,6 +1449,13 @@ fn run_index_job(cfg: Config, tx: Sender<SyncUpdate>, sync_line: Option<String>)
     });
     match result {
         Ok(stats) => {
+            if let Err(err) = stats.ensure_complete() {
+                let _ = tx.send(SyncUpdate::Finished {
+                    ok: false,
+                    message: err.to_string(),
+                });
+                return;
+            }
             let _ = idx.set_meta(
                 "last_sync",
                 &serde_json::json!({

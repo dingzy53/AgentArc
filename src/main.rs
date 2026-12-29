@@ -298,11 +298,7 @@ fn cmd_sync(cfg: Config, dry_run: bool, agent: Option<String>, no_index: bool) -
         ingest.usage,
         ingest.duration_ms as f64 / 1000.0
     );
-    if !ingest.errors.is_empty() {
-        for e in ingest.errors.iter().take(20) {
-            eprintln!("  index error: {e}");
-        }
-    }
+    ingest.ensure_complete()?;
     idx.set_meta(
         "last_sync",
         &serde_json::json!({
@@ -352,7 +348,10 @@ fn cmd_stats(
             cfg.archive_dir().display()
         );
     } else {
-        idx.ingest(&cfg, &IngestOptions::default())?;
+        let stats = idx.ingest(&cfg, &IngestOptions::default())?;
+        if let Err(err) = stats.ensure_complete() {
+            eprintln!("warning: {err}");
+        }
     }
     let filters = Filters {
         since: since_ms,
@@ -472,7 +471,10 @@ fn cmd_export(
     if !cfg.archive_dir().is_dir() {
         bail!("archive {} is unavailable", cfg.archive_dir().display());
     }
-    idx.ingest(&cfg, &IngestOptions::default())?;
+    let stats = idx.ingest(&cfg, &IngestOptions::default())?;
+    if let Err(err) = stats.ensure_complete() {
+        eprintln!("warning: {err}");
+    }
     let Some(session) = idx.session(&key)? else {
         bail!("no unique session matching {key:?}; see `agentarc stats --by session --json`");
     };
@@ -561,6 +563,7 @@ fn cmd_pricing(cfg: Config, command: PricingCommand) -> Result<()> {
 
 fn cmd_reindex(cfg: Config) -> Result<()> {
     let stats = index::rebuild(&cfg)?;
+    stats.ensure_complete()?;
     let idx = Index::open(&cfg.index_path())?;
     let (files, sessions, usage_rows, usage_unique) = idx.counts()?;
     println!(

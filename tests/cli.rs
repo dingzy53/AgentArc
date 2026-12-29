@@ -80,3 +80,16 @@ fn failed_backups_exit_unsuccessfully_even_without_indexing() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("invalid.db"));
     }
 }
+
+#[test]
+fn index_failures_are_reported_by_sync_and_reindex() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path().join("AgentArchive/hosts/testhost/codex");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state.sqlite"), "incomplete").unwrap();
+    for action in ["sync", "reindex"] {
+        let output = cli(temp.path()).arg(action).output().unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("state.sqlite"));
+    }
+}
