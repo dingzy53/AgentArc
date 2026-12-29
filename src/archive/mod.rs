@@ -605,7 +605,8 @@ where
                 continue;
             }
         };
-        if let Some(entry) = manifest.files.get(&key) {
+        if let Some(entry) = manifest.files.get_mut(&key) {
+            entry.source_missing_since = None;
             // The manifest may arrive before its files during a cloud sync.
             // SQLite snapshot sizes differ from the live database plus WAL.
             if entry.size == size

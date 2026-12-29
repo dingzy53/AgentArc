@@ -304,3 +304,30 @@ fn unchanged_sources_repair_missing_or_truncated_archives() {
     archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
     assert_eq!(read(&dest), "original");
 }
+
+#[test]
+fn returning_source_clears_missing_flag_on_fast_path() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("source");
+    let session = source.join("test.jsonl");
+    let parked = temp.path().join("moved");
+    fs::create_dir(&source).unwrap();
+    fs::write(&session, "session").unwrap();
+    let dir = temp.path().join("archive");
+    let cfg = test_config(&dir, &source);
+    archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    fs::rename(&session, &parked).unwrap();
+    archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    fs::rename(&parked, &session).unwrap();
+    archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    let manifest = archive::Manifest::load(&dir, "testhost").unwrap();
+    assert!(
+        manifest
+            .files
+            .values()
+            .next()
+            .unwrap()
+            .source_missing_since
+            .is_none()
+    );
+}
