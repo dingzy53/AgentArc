@@ -170,8 +170,10 @@ reasoningTokens}`; model at `data.message.source.{provider,model}`.
 
 Never copy a WAL database with `cp`. Open read-only and use SQLite's online
 backup API. Changes are detected by `(size, mtime)` of `.db` + `.db-wal`, then by
-content (row count / max index). On read-only media the code retries with the
-SQLite `immutable=1` URI.
+content (row count). A closed WAL database without sidecars is read using
+SQLite's `immutable=1` URI to avoid creating files beside it. A live database
+needs both WAL sidecars. If one is missing, sync reports an error and keeps
+the previous snapshot. Retry after the agent has closed the database.
 
 **Token data**
 

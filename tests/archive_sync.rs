@@ -340,3 +340,46 @@ fn sqlite_backup_never_deletes_a_preexisting_destination() {
     assert!(archive::sqlite_backup::backup_to(&source, &source).is_err());
     assert_eq!(read(&source), "original");
 }
+
+#[test]
+fn sqlite_snapshot_reads_live_wal_without_creating_sidecars_on_idle_sources() {
+    let temp = tempdir().unwrap();
+    let src = temp.path().join("state #1?.sqlite");
+    let conn = rusqlite::Connection::open(&src).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE threads(id INTEGER);
+         INSERT INTO threads VALUES(1);",
+    )
+    .unwrap();
+    let live = temp.path().join("live.db");
+    assert_eq!(archive::sqlite_backup::backup_to(&src, &live).unwrap(), 1);
+    // A WAL copied without its shared-memory file must not produce a
+    // successful snapshot of just the stale main database.
+    let incomplete = temp.path().join("partial.db");
+    fs::copy(&src, &incomplete).unwrap();
+    fs::copy(
+        temp.path().join("state #1?.sqlite-wal"),
+        temp.path().join("partial.db-wal"),
+    )
+    .unwrap();
+    let partial = temp.path().join("snapshot.db");
+    assert!(archive::sqlite_backup::backup_to(&incomplete, &partial).is_err());
+    assert!(!partial.exists());
+    assert!(!temp.path().join("partial.db-shm").exists());
+    drop(conn);
+    let no_sidecars = || {
+        for suffix in ["-wal", "-shm"] {
+            assert!(
+                !temp
+                    .path()
+                    .join(format!("state #1?.sqlite{suffix}"))
+                    .exists()
+            );
+        }
+    };
+    no_sidecars();
+    let idle = temp.path().join("idle.db");
+    assert_eq!(archive::sqlite_backup::backup_to(&src, &idle).unwrap(), 1);
+    no_sidecars();
+}

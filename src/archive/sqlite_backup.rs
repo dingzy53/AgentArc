@@ -11,21 +11,44 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub fn open_read_only(path: &Path) -> Result<Connection> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if let Ok(conn) = Connection::open_with_flags(path, flags) {
-        return Ok(conn);
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+// A read-only connection to a closed WAL database would create -wal and -shm
+// files in the source directory. Only skip WAL processing for a checkpointed
+// database. Never retry a live WAL as immutable: that loses committed rows.
+fn idle_wal(path: &Path) -> Result<bool> {
+    use std::io::Read;
+    let mut header = [0; 20];
+    let mut file = fs::File::open(path)?;
+    if file.metadata()?.len() < header.len() as u64 {
+        return Ok(false);
     }
-    // Read-only filesystems may refuse to create the WAL `-shm` file. The
-    // immutable URI tells SQLite the file is not being written while we read it;
-    // this is the best available fallback for a source that is on read-only
-    // media.
-    let encoded = path
-        .to_string_lossy()
-        .replace('%', "%25")
-        .replace('?', "%3F");
-    let uri = format!("file:{encoded}?immutable=1");
-    Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI)
+    file.read_exact(&mut header)?;
+    if header[18..] != [2, 2] {
+        return Ok(false);
+    }
+    let wal = sidecar(path, "-wal").try_exists()?;
+    let shm = sidecar(path, "-shm").try_exists()?;
+    if wal != shm {
+        anyhow::bail!("incomplete SQLite WAL sidecars for {}", path.display());
+    }
+    Ok(!wal)
+}
+
+pub fn open_read_only(path: &Path) -> Result<Connection> {
+    open_source(path, idle_wal(path)?)
+}
+
+fn open_source(path: &Path, idle: bool) -> Result<Connection> {
+    if idle {
+        return open_immutable(path);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(path, flags)
         .with_context(|| format!("opening SQLite database {}", path.display()))
 }
 
@@ -46,26 +69,14 @@ pub fn backup_to(src: &Path, dest: &Path) -> Result<u64> {
 }
 
 fn backup_reserved(src: &Path, dest: &Path) -> Result<u64> {
-    // A WAL database on read-only media cannot create its `-shm` sidecar, so
-    // the first attempt may fail. Retry with SQLite's immutable URI; the backup
-    // API still produces a consistent snapshot of the bytes we can read.
-    let first = open_read_only(src).and_then(|conn| do_backup(conn, dest));
-    match first {
-        Ok(n) => Ok(n),
-        Err(first_err) => {
-            fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(dest)?;
-            let conn = open_immutable(src).with_context(|| {
-                format!(
-                    "opening SQLite database {} (after: {first_err:#})",
-                    src.display()
-                )
-            })?;
-            do_backup(conn, dest)
-        }
+    let modified = fs::metadata(src)?.modified()?;
+    let idle = idle_wal(src)?;
+    let conn = open_source(src, idle)?;
+    let count = do_backup(conn, dest)?;
+    if idle && (!idle_wal(src)? || fs::metadata(src)?.modified()? != modified) {
+        anyhow::bail!("SQLite source changed during snapshot: {}", src.display());
     }
+    Ok(count)
 }
 
 fn do_backup(conn: Connection, dest: &Path) -> Result<u64> {
@@ -84,10 +95,13 @@ fn do_backup(conn: Connection, dest: &Path) -> Result<u64> {
 }
 
 fn open_immutable(path: &Path) -> Result<Connection> {
+    let path = std::path::absolute(path)?;
     let encoded = path
-        .to_string_lossy()
+        .to_str()
+        .context("non-UTF-8 SQLite path")?
         .replace('%', "%25")
-        .replace('?', "%3F");
+        .replace('?', "%3F")
+        .replace('#', "%23");
     let uri = format!("file:{encoded}?immutable=1");
     Connection::open_with_flags(
         uri,
