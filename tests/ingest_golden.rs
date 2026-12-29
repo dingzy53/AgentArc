@@ -464,3 +464,19 @@ fn codex_thread_titles_stay_with_their_host() {
         assert_eq!(session.title.as_deref(), Some(host));
     }
 }
+
+#[test]
+fn failed_metadata_is_retried_even_if_the_file_is_unchanged() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let dir = archive.join("hosts/testhost/codex");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state.sqlite"), "incomplete").unwrap();
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    for _ in 0..2 {
+        let stats = index.ingest(&cfg, &IngestOptions::default()).unwrap();
+        assert_eq!(stats.errors.len(), 1);
+        assert_eq!(stats.files_skipped, 0);
+    }
+}

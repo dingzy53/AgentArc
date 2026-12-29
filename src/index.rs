@@ -362,13 +362,23 @@ impl Index {
                     let r = self.ingest_meta_file(agent, host, path, &archive_rel);
                     match r {
                         Ok((_n, warns)) => {
+                            self.record_file(
+                                &file_key,
+                                host,
+                                agent,
+                                size,
+                                mtime,
+                                0,
+                                0,
+                                &[],
+                                "meta",
+                            )?;
                             stats.metadata_files += 1;
                             stats.warnings += warns;
                             changed = true;
                         }
                         Err(e) => stats.errors.push(format!("{archive_rel}: {e:#}")),
                     }
-                    self.record_file(&file_key, host, agent, size, mtime, 0, 0, &[], "meta")?;
                     continue;
                 }
 
