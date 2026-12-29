@@ -270,3 +270,19 @@ fn claude_tool_result_text_is_only_exported_on_request() {
         assert_eq!(md.contains("second result"), show);
     }
 }
+
+#[test]
+fn codex_export_coalesces_paired_events_but_keeps_repeated_prompts() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session.jsonl");
+    std::fs::write(&path, r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"repeat"}]}}
+{"type":"event_msg","payload":{"type":"user_message","message":"repeat"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"answer"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}}
+{"type":"event_msg","payload":{"type":"user_message","message":"repeat"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"repeat"}}
+"#).unwrap();
+    let messages = agentarc::adapters::codex::read_messages(&path).unwrap();
+    let texts: Vec<_> = messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, ["repeat", "answer", "repeat", "repeat"]);
+}
