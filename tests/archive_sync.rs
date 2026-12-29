@@ -286,3 +286,21 @@ fn symlinks_inside_the_archive_cannot_redirect_writes() {
     assert!(archive::run_sync(&cfg, &SyncOptions::default()).is_err());
     assert_eq!(read(&outside.join("test.jsonl")), "unrelated");
 }
+
+#[test]
+fn unchanged_sources_repair_missing_or_truncated_archives() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("test.jsonl"), "original").unwrap();
+    let dir = temp.path().join("archive");
+    let cfg = test_config(&dir, &source);
+    let dest = dir.join("hosts/testhost/claude/projects/test.jsonl");
+    archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    fs::remove_file(&dest).unwrap();
+    archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    assert_eq!(read(&dest), "original");
+    fs::write(&dest, "orig").unwrap();
+    archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    assert_eq!(read(&dest), "original");
+}

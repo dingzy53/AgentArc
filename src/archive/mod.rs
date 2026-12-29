@@ -606,7 +606,22 @@ where
             }
         };
         if let Some(entry) = manifest.files.get(&key) {
-            if entry.size == size && entry.mtime_ns == mtime_ns && entry.inode == inode {
+            // The manifest may arrive before its files during a cloud sync.
+            // SQLite snapshot sizes differ from the live database plus WAL.
+            if entry.size == size
+                && entry.mtime_ns == mtime_ns
+                && entry.inode == inode
+                && entry.agent == file.agent.as_str()
+                && entry.rel == file.rel.to_string_lossy()
+                && fs::metadata(&dest).is_ok_and(|m| {
+                    m.is_file()
+                        && if file.kind == FileKind::Sqlite {
+                            m.len() > 0
+                        } else {
+                            m.len() == size
+                        }
+                })
+            {
                 counts.unchanged += 1;
                 continue;
             }
