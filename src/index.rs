@@ -246,6 +246,13 @@ impl Index {
         self.ingest_with_progress(cfg, opts, |_| {})
     }
 
+    pub fn is_for_archive(&self, cfg: &Config) -> bool {
+        let Ok(root) = cfg.archive_dir().canonicalize() else {
+            return false;
+        };
+        self.get_meta("archive_root").as_deref() == Some(root.to_string_lossy().as_ref())
+    }
+
     pub fn ingest_with_progress<F>(
         &mut self,
         cfg: &Config,
@@ -264,6 +271,23 @@ impl Index {
             stats.duration_ms = started.elapsed().as_millis();
             return Ok(stats);
         }
+
+        // AGENTARC_ARCHIVE and the configuration page can switch archives
+        // without changing the cache path. Never reuse another tree's rows.
+        let root = archive.canonicalize()?;
+        let root = root.to_string_lossy();
+        if self
+            .get_meta("archive_root")
+            .is_some_and(|cached| cached != root)
+        {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "DELETE FROM usage; DELETE FROM sessions; DELETE FROM files;
+                 DELETE FROM ag_meta; DELETE FROM codex_threads; DELETE FROM meta;",
+            )?;
+            tx.commit()?;
+        }
+        self.set_meta("archive_root", &root)?;
 
         // Older cache keys omitted the host. Qualify those rows and re-parse
         // on the next visit, including files a different host had displaced.

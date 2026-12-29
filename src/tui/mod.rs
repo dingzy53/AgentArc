@@ -300,7 +300,19 @@ impl App {
         Ok(app)
     }
 
+    fn clear_archive(&mut self) {
+        self.base_events.clear();
+        self.base_sessions.clear();
+        self.all_hosts.clear();
+        self.selected_hosts.clear();
+        self.last_sync = None;
+    }
+
     fn reload(&mut self) -> Result<()> {
+        if !self.index.is_for_archive(&self.cfg) {
+            self.clear_archive();
+            return Ok(());
+        }
         let filters = crate::index::Filters::default();
         self.base_events = self.index.load_event_candidates(&filters)?;
         self.base_sessions = self.index.load_sessions(&filters)?;
@@ -678,14 +690,20 @@ impl App {
             self.config_page = None;
             if run_sync_after {
                 self.start_sync();
+            } else if self.cfg.archive_dir().is_dir() && !self.index.is_for_archive(&self.cfg) {
+                self.start_index();
             }
         }
         Ok(())
     }
 
     fn apply_config(&mut self, cfg: Config) {
+        let switched = self.cfg.archive_dir() != cfg.archive_dir();
         self.cfg = cfg;
         self.tz = self.cfg.timezone();
+        if switched {
+            self.clear_archive();
+        }
         self.recompute();
     }
 
@@ -1466,7 +1484,7 @@ pub fn run(cfg: Config) -> Result<()> {
     if app.config_page.is_none() {
         if app.cfg.sync_on_start {
             app.start_sync();
-        } else if app.index.last_index_ms() == 0 {
+        } else if app.index.last_index_ms() == 0 || !app.index.is_for_archive(&app.cfg) {
             app.start_index();
         }
     }

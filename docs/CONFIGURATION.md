@@ -83,6 +83,9 @@ If `archive_dir` is inside a known cloud-sync folder and
 index is always local (`~/.cache/agentarc/index.sqlite`) and is never put in the
 synced folder.
 
+Changing the archive root refreshes the derived index. If you switch between
+archives frequently, use a separate `AGENTARC_CACHE_DIR` for each one.
+
 ### Sources
 
 Each `[sources.<agent>]` section has:

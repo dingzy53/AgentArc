@@ -347,7 +347,7 @@ fn cmd_stats(
     };
     let mut idx = Index::open(&cfg.index_path())?;
     if !cfg.archive_dir().is_dir() {
-        eprintln!(
+        bail!(
             "archive {} does not exist yet; run `agentarc sync` first",
             cfg.archive_dir().display()
         );
@@ -462,9 +462,10 @@ fn cmd_export(
     with_tool_output: bool,
 ) -> Result<()> {
     let mut idx = Index::open(&cfg.index_path())?;
-    if cfg.archive_dir().is_dir() {
-        let _ = idx.ingest(&cfg, &IngestOptions::default());
+    if !cfg.archive_dir().is_dir() {
+        bail!("archive {} is unavailable", cfg.archive_dir().display());
     }
+    idx.ingest(&cfg, &IngestOptions::default())?;
     let Some(session) = idx.session(&key)? else {
         bail!(
             "no unique session matching {key:?}; try the Sessions tab or `agentarc stats --by session`"
@@ -501,7 +502,12 @@ fn cmd_export(
 fn cmd_doctor(cfg: Config) -> Result<()> {
     let mut idx = Index::open(&cfg.index_path())?;
     if cfg.archive_dir().is_dir() {
-        let _ = idx.ingest(&cfg, &IngestOptions::default());
+        idx.ingest(&cfg, &IngestOptions::default())?;
+    } else if idx.last_index_ms() != 0 {
+        bail!(
+            "archive {} is unavailable; ignoring the cached index",
+            cfg.archive_dir().display()
+        );
     }
     let pricing = Pricing::load(&cfg, false);
     print!("{}", doctor::run_doctor(&cfg, &idx, &pricing)?);

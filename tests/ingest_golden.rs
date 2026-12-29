@@ -480,3 +480,23 @@ fn failed_metadata_is_retried_even_if_the_file_is_unchanged() {
         assert_eq!(stats.files_skipped, 0);
     }
 }
+
+#[test]
+fn changing_archive_root_does_not_reuse_another_archives_sessions() {
+    let temp = tempdir().unwrap();
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    for name in ["first", "other"] {
+        let archive = temp.path().join(name);
+        let path = archive.join("hosts/host/pi/sessions/identical.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let data = include_str!("fixtures/pi/basic.jsonl").replace("sess-pi", name);
+        fs::write(&path, data).unwrap();
+        agentarc::util::set_mtime(&path, Some(std::time::UNIX_EPOCH)).unwrap();
+        index
+            .ingest(&test_config(&archive), &IngestOptions::default())
+            .unwrap();
+        let sessions = index.load_sessions(&Filters::default()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, name);
+    }
+}
