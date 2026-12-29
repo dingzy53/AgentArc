@@ -33,12 +33,18 @@ pub fn open_read_only(path: &Path) -> Result<Connection> {
 /// counter (rows in the main metadata table, or tables as a fallback) so callers
 /// can detect a database that got smaller.
 pub fn backup_to(src: &Path, dest: &Path) -> Result<u64> {
-    if dest.exists() {
-        fs::remove_file(dest)?;
-    }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
+    fs::File::create_new(dest).with_context(|| format!("reserving snapshot {}", dest.display()))?;
+    let result = backup_reserved(src, dest);
+    if result.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    result
+}
+
+fn backup_reserved(src: &Path, dest: &Path) -> Result<u64> {
     // A WAL database on read-only media cannot create its `-shm` sidecar, so
     // the first attempt may fail. Retry with SQLite's immutable URI; the backup
     // API still produces a consistent snapshot of the bytes we can read.
@@ -46,9 +52,10 @@ pub fn backup_to(src: &Path, dest: &Path) -> Result<u64> {
     match first {
         Ok(n) => Ok(n),
         Err(first_err) => {
-            if dest.exists() {
-                let _ = fs::remove_file(dest);
-            }
+            fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(dest)?;
             let conn = open_immutable(src).with_context(|| {
                 format!(
                     "opening SQLite database {} (after: {first_err:#})",

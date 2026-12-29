@@ -820,8 +820,8 @@ fn sync_sqlite(
         std::process::id(),
         util::now_ms()
     ));
-    let tmp_guard = TempGuard(tmp.clone());
     let new_rows = sqlite_backup::backup_to(src, &tmp)?;
+    let tmp_guard = TempGuard(tmp.clone());
     let old_rows = sqlite_backup::row_count(dest).unwrap_or(0);
     let mut versioned = 0u64;
     let mut versioned_rel = String::new();

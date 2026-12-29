@@ -331,3 +331,12 @@ fn returning_source_clears_missing_flag_on_fast_path() {
             .is_none()
     );
 }
+
+#[test]
+fn sqlite_backup_never_deletes_a_preexisting_destination() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("source.db");
+    fs::write(&source, "original").unwrap();
+    assert!(archive::sqlite_backup::backup_to(&source, &source).is_err());
+    assert_eq!(read(&source), "original");
+}
