@@ -1408,13 +1408,14 @@ pub fn load_transcript(cfg: &Config, session: &SessionInfo) -> Result<Vec<crate:
         .join("hosts")
         .join(&session.host)
         .join(&session.archive_path);
+    util::check_archive_path(&cfg.archive_dir(), &path)?;
     match session.agent {
         Agent::Claude => crate::adapters::claude::read_messages(&path),
         Agent::Codex => crate::adapters::codex::read_messages(&path),
         Agent::Pi => crate::adapters::pi::read_messages(&path),
         Agent::Dsh => crate::adapters::dsh::read_messages(&path),
         Agent::AntigravityCli | Agent::AntigravityIde => {
-            if let Some(transcript) = find_antigravity_transcript(cfg, session) {
+            if let Some(transcript) = find_antigravity_transcript(cfg, session)? {
                 antigravity::read_transcript(&transcript)
             } else {
                 Ok(Vec::new())
@@ -1423,23 +1424,25 @@ pub fn load_transcript(cfg: &Config, session: &SessionInfo) -> Result<Vec<crate:
     }
 }
 
-fn find_antigravity_transcript(cfg: &Config, session: &SessionInfo) -> Option<PathBuf> {
+fn find_antigravity_transcript(cfg: &Config, session: &SessionInfo) -> Result<Option<PathBuf>> {
+    if session.session_id.is_empty()
+        || session.session_id.contains('/')
+        || matches!(session.session_id.as_str(), "." | "..")
+    {
+        anyhow::bail!("invalid Antigravity conversation id");
+    }
     let host_root = cfg.archive_dir().join("hosts").join(&session.host);
     let agent_root = host_root.join(session.agent.archive_dir());
-    let rel_parent = Path::new(&session.archive_path)
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let mut candidates = Vec::new();
     for prefix in ["", "antigravity/", "antigravity-ide/"] {
-        candidates.push(
-            agent_root
-                .join(prefix)
-                .join("brain")
-                .join(&session.session_id)
-                .join(".system_generated/logs/transcript_full.jsonl"),
-        );
+        let candidate = agent_root
+            .join(prefix)
+            .join("brain")
+            .join(&session.session_id)
+            .join(".system_generated/logs/transcript_full.jsonl");
+        util::check_archive_path(&cfg.archive_dir(), &candidate)?;
+        if candidate.try_exists()? {
+            return Ok(Some(candidate));
+        }
     }
-    let _ = rel_parent;
-    candidates.into_iter().find(|p| p.exists())
+    Ok(None)
 }

@@ -480,7 +480,7 @@ fn cmd_export(
     let pricing = Pricing::load(&cfg, false);
     let totals = stats::session_totals(&events, &pricing);
     let (tokens, cost) = totals.get(&session.key).cloned().unwrap_or_default();
-    let messages = index::load_transcript(&cfg, &session).unwrap_or_default();
+    let messages = index::load_transcript(&cfg, &session)?;
     let md = export::export_markdown(
         &session,
         &messages,

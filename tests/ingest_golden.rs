@@ -558,3 +558,36 @@ fn ambiguous_session_ids_and_non_prefixes_never_pick_an_export() {
         "north"
     );
 }
+
+#[test]
+fn transcript_reader_does_not_follow_links_or_absolute_summary_ids() {
+    use agentarc::index::{SessionInfo, load_transcript};
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let cfg = test_config(&archive);
+    let target = temp.path().join("unrelated");
+    fs::create_dir_all(target.join(".system_generated/logs")).unwrap();
+    fs::write(
+        target.join(".system_generated/logs/transcript_full.jsonl"),
+        "{\"type\":\"USER_INPUT\",\"content\":\"unrelated\"}\n",
+    )
+    .unwrap();
+    let mut session = SessionInfo {
+        host: "testhost".into(),
+        agent: Agent::AntigravityIde,
+        session_id: target.display().to_string(),
+        archive_path: "antigravity-ide/conversation_summaries.db".into(),
+        ..Default::default()
+    };
+    assert!(load_transcript(&cfg, &session).is_err());
+    session.agent = Agent::Pi;
+    session.archive_path = "pi/sessions/link.jsonl".into();
+    let path = archive.join("hosts/testhost").join(&session.archive_path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(
+        target.join(".system_generated/logs/transcript_full.jsonl"),
+        path,
+    )
+    .unwrap();
+    assert!(load_transcript(&cfg, &session).is_err());
+}
