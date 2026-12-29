@@ -220,3 +220,29 @@ fn zero_refresh_days_disables_downloads_without_a_cache() {
     let pricing = Pricing::from_parts(&cfg, TABLE);
     assert!(!pricing.is_stale());
 }
+
+#[test]
+fn actual_input_thresholds_apply_to_all_rates_including_one_hour_writes() {
+    let table = r#"{"tiered":{
+        "input_cost_per_token":1,"output_cost_per_token":2,
+        "cache_creation_input_token_cost_above_1hr":3,
+        "input_cost_per_token_above_100k_tokens":4,
+        "output_cost_per_token_above_100k_tokens":5,
+        "cache_creation_input_token_cost_above_1hr_above_100k_tokens":6,
+        "input_cost_per_token_above_272k_tokens":7,
+        "output_cost_per_token_above_272k_tokens":8
+    }}"#;
+    let pricing = Pricing::from_parts(&Config::default(), table);
+    let mut e = UsageEvent {
+        model_raw: "tiered".into(),
+        fresh_input: 99_999,
+        cache_write_1h: 1,
+        output: 2,
+        ..Default::default()
+    };
+    assert_eq!(pricing.cost_event(&e), Some(99_999.0 + 4.0 + 3.0));
+    e.fresh_input += 1;
+    assert_eq!(pricing.cost_event(&e), Some(400_000.0 + 10.0 + 6.0));
+    e.fresh_input = 272_000;
+    assert_eq!(pricing.cost_event(&e), Some(272_000.0 * 7.0 + 16.0 + 6.0));
+}

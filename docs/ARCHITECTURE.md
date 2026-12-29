@@ -101,8 +101,8 @@ unpriced and surfaced in `doctor`/`stats`.
 Cost precedence per usage event:
 
 1. agent-reported per-message cost (Pi `usage.cost.total`), when present and > 0;
-2. computed from the pricing table (including cache read/write and tiered
-   `*_above_200k_tokens` fields);
+2. computed from the pricing table (including cache read/write and the model’s
+   own `*_above_<N>k_tokens` thresholds);
 3. unknown → `?`/unpriced.
 
 Claude `cost-state.totalCostUSD` is session-level; it is shown next to the
