@@ -1,6 +1,6 @@
 [package]
 name = "agentarc"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.87"
 description = "Archive AI-agent session files and compute trustworthy token/cost statistics"
