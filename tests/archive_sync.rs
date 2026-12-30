@@ -78,6 +78,8 @@ fn sync_grows_versions_and_keeps_deleted_sources() {
     let fourth = archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
     assert_eq!(fourth.total_rewritten(), 1);
     assert_eq!(fourth.total_versioned(), 1);
+    let summary = fourth.summary_line();
+    assert!(summary.contains(" · 1 file(s) checked"), "{summary}");
     let versions: Vec<_> = walkdir::WalkDir::new(archive_dir.join("hosts/testhost/.versions"))
         .into_iter()
         .filter_map(|e| e.ok())

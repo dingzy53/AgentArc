@@ -511,11 +511,7 @@ impl SyncSummary {
         format!(
             "sync: {} · {} file(s) checked in {:.1} s",
             parts.join(" · "),
-            self.total_new()
-                + self.total_grown()
-                + self.total_rewritten()
-                + self.total_versioned()
-                + self.total_unchanged(),
+            self.total_new() + self.total_grown() + self.total_rewritten() + self.total_unchanged(),
             self.duration_ms as f64 / 1000.0
         )
     }
