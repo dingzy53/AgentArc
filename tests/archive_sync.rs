@@ -308,6 +308,43 @@ fn unchanged_sources_repair_missing_or_truncated_archives() {
 }
 
 #[test]
+fn unchanged_sqlite_source_repairs_a_truncated_snapshot() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("source");
+    fs::create_dir(&root).unwrap();
+    let db = root.join("conversation_summaries.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "PRAGMA page_size=65536;
+         CREATE TABLE conversation_summaries(id);
+         INSERT INTO conversation_summaries VALUES (1),(2);",
+    )
+    .unwrap();
+    drop(conn);
+    let archive = temp.path().join("archive");
+    let mut cfg = test_config(&archive, &temp.path().join("unused"));
+    cfg.sources.antigravity_cli.enabled = true;
+    cfg.sources.antigravity_cli.paths = vec![root.display().to_string()];
+    let sync = || archive::run_sync(&cfg, &SyncOptions::default()).unwrap();
+    assert_eq!(sync().total_new(), 1);
+    let snapshot = archive.join("hosts/testhost/antigravity-cli/conversation_summaries.db");
+    let size = fs::metadata(&snapshot).unwrap().len();
+    for remaining in [size / 2, 10] {
+        assert_eq!(sync().total_unchanged(), 1);
+        fs::File::options()
+            .write(true)
+            .open(&snapshot)
+            .unwrap()
+            .set_len(remaining)
+            .unwrap();
+        let repaired = sync();
+        assert!(repaired.errors.is_empty(), "{:?}", repaired.errors);
+        assert_eq!(fs::metadata(&snapshot).unwrap().len(), size);
+        assert_eq!(archive::sqlite_backup::row_count(&snapshot).unwrap(), 2);
+    }
+}
+
+#[test]
 fn returning_source_clears_missing_flag_on_fast_path() {
     let temp = tempdir().unwrap();
     let source = temp.path().join("source");

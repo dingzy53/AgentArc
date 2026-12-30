@@ -8,6 +8,7 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, backup::Backup};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,11 +18,31 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+// A standalone online backup can differ in size from its source plus WAL.
+// Check the snapshot's own page count without opening SQLite or creating sidecars.
+pub(super) fn snapshot_size_matches(path: &Path, size: u64) -> Result<bool> {
+    let mut header = [0; 100];
+    if size < header.len() as u64 {
+        return Ok(false);
+    }
+    fs::File::open(path)?.read_exact(&mut header)?;
+    // SQLite only considers the in-header page count valid when these counters match.
+    if &header[..16] != b"SQLite format 3\0" || header[24..28] != header[92..96] {
+        return Ok(false);
+    }
+    let page_size = match u16::from_be_bytes([header[16], header[17]]) {
+        1 => 65_536,
+        n if n >= 512 && n.is_power_of_two() => u64::from(n),
+        _ => return Ok(false),
+    };
+    let pages = u32::from_be_bytes([header[28], header[29], header[30], header[31]]);
+    Ok(size == page_size * u64::from(pages))
+}
+
 // A read-only connection to a closed WAL database would create -wal and -shm
 // files in the source directory. Only skip WAL processing for a checkpointed
 // database. Never retry a live WAL as immutable: that loses committed rows.
 fn idle_wal(path: &Path) -> Result<bool> {
-    use std::io::Read;
     let mut header = [0; 20];
     let mut file = fs::File::open(path)?;
     if file.metadata()?.len() < header.len() as u64 {

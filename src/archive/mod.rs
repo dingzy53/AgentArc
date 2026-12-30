@@ -653,14 +653,14 @@ where
                 && entry.inode == inode
                 && entry.agent == file.agent.as_str()
                 && entry.rel == file.rel.to_string_lossy()
-                && fs::metadata(&dest).is_ok_and(|m| {
-                    m.is_file()
-                        && if file.kind == FileKind::Sqlite {
-                            m.len() > 0
-                        } else {
-                            m.len() == size
-                        }
-                })
+                && match fs::metadata(&dest) {
+                    Ok(m) if m.is_file() && file.kind == FileKind::Sqlite => {
+                        sqlite_backup::snapshot_size_matches(&dest, m.len())
+                            .with_context(|| format!("checking snapshot {}", dest.display()))?
+                    }
+                    Ok(m) => m.is_file() && m.len() == size,
+                    Err(_) => false,
+                }
             {
                 counts.unchanged += 1;
                 continue;

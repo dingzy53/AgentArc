@@ -41,7 +41,9 @@ before the new copy is installed. Further rewrites in the same second add
 1. Discover files per agent using the configured roots and the per-agent
    environment overrides (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
 2. Look up the source path in `hosts/<host>/manifest.json`.
-3. If size, nanosecond mtime and inode are unchanged, skip without reading.
+3. If size, nanosecond mtime and inode are unchanged, skip reading the source
+   only when its archived copy is present and the expected size. For SQLite,
+   check the snapshot's size against the page count in its own header.
 4. Otherwise classify:
    - append-only text / zstd: if the new file is at least as large as the old
      one and its prefix hashes to the archived content, treat it as grown;
