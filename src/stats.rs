@@ -227,17 +227,7 @@ pub fn group_key(
                 }
             })
             .unwrap_or_else(|| "(no project)".to_string()),
-        GroupBy::Session => sessions
-            .get(&event.session_key)
-            .map(|s| {
-                let short = if s.session_id.len() > 8 {
-                    &s.session_id[s.session_id.len() - 8..]
-                } else {
-                    s.session_id.as_str()
-                };
-                format!("{} [{}]", s.display_title(), short)
-            })
-            .unwrap_or_else(|| event.session_key.clone()),
+        GroupBy::Session => event.session_key.clone(),
     }
 }
 

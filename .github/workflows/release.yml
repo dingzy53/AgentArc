@@ -67,7 +67,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: agentarc-${{ matrix.target }}
-          path: dist/*
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
           if-no-files-found: error
 
   publish:
@@ -83,11 +85,19 @@ jobs:
       - name: Upload assets
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
+          assets=()
+          for archive in dist/*.tar.gz; do
+            test -f "$archive"
+            test -f "$archive.sha256"
+            assets+=("$archive" "$archive.sha256")
+          done
+          (cd dist && sha256sum --check *.tar.gz.sha256)
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$GITHUB_REF_NAME" dist/* \
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$GITHUB_REF_NAME" \
               --generate-notes

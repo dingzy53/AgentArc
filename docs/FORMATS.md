@@ -81,7 +81,8 @@ fresh_input = input_tokens - cached_input_tokens
 cache_read  = cached_input_tokens
 ```
 
-`token_count` events can repeat identical cumulative totals. Count an event only
+`token_count` events with missing or null totals leave the previous baseline
+intact. Events can repeat identical cumulative totals. Count an event only
 when `total_token_usage` changes. Use `last_token_usage`; if absent, use the
 delta of cumulative totals. The model comes from the latest `turn_context` before
 the event, because `token_count` does not carry it. Dedup key includes the
@@ -124,8 +125,9 @@ zero while tokens > 0, fall back to the pricing table.
 
 - `~/.dsh/sessions/--<cwd-slug>--/session-<uuid>/session.v4.jsonl.zstd` (current)
 - older `session.jsonl.zstd` (v0)
-- If both exist in one session directory, only the highest version is archived
-  and indexed.
+- If both exist in one session directory, sync copies the highest version.
+  Older files already in the archive remain available for restore. The index
+  counts only the highest version in each directory.
 
 **Container**
 
@@ -170,8 +172,10 @@ reasoningTokens}`; model at `data.message.source.{provider,model}`.
 
 Never copy a WAL database with `cp`. Open read-only and use SQLite's online
 backup API. Changes are detected by `(size, mtime)` of `.db` + `.db-wal`, then by
-content (row count / max index). On read-only media the code retries with the
-SQLite `immutable=1` URI.
+content (row count). A closed WAL database without sidecars is read using
+SQLite's `immutable=1` URI to avoid creating files beside it. A live database
+needs both WAL sidecars. If one is missing, sync reports an error and keeps
+the previous snapshot. Retry after the agent has closed the database.
 
 **Token data**
 

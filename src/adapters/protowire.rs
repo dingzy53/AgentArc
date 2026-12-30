@@ -42,6 +42,9 @@ fn varint(data: &[u8], pos: &mut usize) -> Result<u64, WireError> {
         }
         let b = data[*pos];
         *pos += 1;
+        if shift == 63 && b > 1 {
+            return Err(WireError("varint exceeds 64 bits".into()));
+        }
         result |= ((b & 0x7f) as u64) << shift;
         if b & 0x80 == 0 {
             return Ok(result);
@@ -57,6 +60,9 @@ pub fn parse(data: &[u8]) -> Result<Vec<Field<'_>>, WireError> {
     let mut fields = Vec::new();
     while pos < data.len() {
         let key = varint(data, &mut pos)?;
+        if key > u32::MAX as u64 {
+            return Err(WireError("field number too large".into()));
+        }
         let number = (key >> 3) as u32;
         if number == 0 {
             return Err(WireError("field number zero".into()));
@@ -74,8 +80,9 @@ pub fn parse(data: &[u8]) -> Result<Vec<Field<'_>>, WireError> {
                 WireValue::Fixed64(u64::from_le_bytes(b))
             }
             2 => {
-                let len = varint(data, &mut pos)? as usize;
-                if pos + len > data.len() {
+                let len = usize::try_from(varint(data, &mut pos)?)
+                    .map_err(|_| WireError("field length too large".into()))?;
+                if len > data.len() - pos {
                     return Err(WireError("truncated length-delimited field".into()));
                 }
                 let bytes = &data[pos..pos + len];
@@ -197,5 +204,18 @@ mod tests {
         let f = parse(&data).unwrap();
         assert_eq!(varint_field(&f, 1), Some(1318));
         assert_eq!(str_field(&f, 2).as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn malformed_fields_return_errors() {
+        let mut length = vec![0x0a];
+        length.extend([0xff; 9]);
+        length.push(1);
+        assert!(parse(&length).is_err());
+        let mut value = vec![0x08];
+        value.extend([0xff; 9]);
+        value.push(2);
+        assert!(parse(&value).is_err());
+        assert!(parse(&[0x80, 0x80, 0x80, 0x80, 0x10, 1]).is_err());
     }
 }

@@ -8,24 +8,68 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, backup::Backup};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub fn open_read_only(path: &Path) -> Result<Connection> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if let Ok(conn) = Connection::open_with_flags(path, flags) {
-        return Ok(conn);
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+// A standalone online backup can differ in size from its source plus WAL.
+// Check the snapshot's own page count without opening SQLite or creating sidecars.
+pub(super) fn snapshot_size_matches(path: &Path, size: u64) -> Result<bool> {
+    let mut header = [0; 100];
+    if size < header.len() as u64 {
+        return Ok(false);
     }
-    // Read-only filesystems may refuse to create the WAL `-shm` file. The
-    // immutable URI tells SQLite the file is not being written while we read it;
-    // this is the best available fallback for a source that is on read-only
-    // media.
-    let encoded = path
-        .to_string_lossy()
-        .replace('%', "%25")
-        .replace('?', "%3F");
-    let uri = format!("file:{encoded}?immutable=1");
-    Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI)
+    fs::File::open(path)?.read_exact(&mut header)?;
+    // SQLite only considers the in-header page count valid when these counters match.
+    if &header[..16] != b"SQLite format 3\0" || header[24..28] != header[92..96] {
+        return Ok(false);
+    }
+    let page_size = match u16::from_be_bytes([header[16], header[17]]) {
+        1 => 65_536,
+        n if n >= 512 && n.is_power_of_two() => u64::from(n),
+        _ => return Ok(false),
+    };
+    let pages = u32::from_be_bytes([header[28], header[29], header[30], header[31]]);
+    Ok(size == page_size * u64::from(pages))
+}
+
+// A read-only connection to a closed WAL database would create -wal and -shm
+// files in the source directory. Only skip WAL processing for a checkpointed
+// database. Never retry a live WAL as immutable: that loses committed rows.
+fn idle_wal(path: &Path) -> Result<bool> {
+    let mut header = [0; 20];
+    let mut file = fs::File::open(path)?;
+    if file.metadata()?.len() < header.len() as u64 {
+        return Ok(false);
+    }
+    file.read_exact(&mut header)?;
+    if header[18..] != [2, 2] {
+        return Ok(false);
+    }
+    let wal = sidecar(path, "-wal").try_exists()?;
+    let shm = sidecar(path, "-shm").try_exists()?;
+    if wal != shm {
+        anyhow::bail!("incomplete SQLite WAL sidecars for {}", path.display());
+    }
+    Ok(!wal)
+}
+
+pub fn open_read_only(path: &Path) -> Result<Connection> {
+    open_source(path, idle_wal(path)?)
+}
+
+fn open_source(path: &Path, idle: bool) -> Result<Connection> {
+    if idle {
+        return open_immutable(path);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(path, flags)
         .with_context(|| format!("opening SQLite database {}", path.display()))
 }
 
@@ -33,31 +77,27 @@ pub fn open_read_only(path: &Path) -> Result<Connection> {
 /// counter (rows in the main metadata table, or tables as a fallback) so callers
 /// can detect a database that got smaller.
 pub fn backup_to(src: &Path, dest: &Path) -> Result<u64> {
-    if dest.exists() {
-        fs::remove_file(dest)?;
-    }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    // A WAL database on read-only media cannot create its `-shm` sidecar, so
-    // the first attempt may fail. Retry with SQLite's immutable URI; the backup
-    // API still produces a consistent snapshot of the bytes we can read.
-    let first = open_read_only(src).and_then(|conn| do_backup(conn, dest));
-    match first {
-        Ok(n) => Ok(n),
-        Err(first_err) => {
-            if dest.exists() {
-                let _ = fs::remove_file(dest);
-            }
-            let conn = open_immutable(src).with_context(|| {
-                format!(
-                    "opening SQLite database {} (after: {first_err:#})",
-                    src.display()
-                )
-            })?;
-            do_backup(conn, dest)
-        }
+    crate::util::create_private(dest)
+        .with_context(|| format!("reserving snapshot {}", dest.display()))?;
+    let result = backup_reserved(src, dest);
+    if result.is_err() {
+        let _ = fs::remove_file(dest);
     }
+    result
+}
+
+fn backup_reserved(src: &Path, dest: &Path) -> Result<u64> {
+    let modified = fs::metadata(src)?.modified()?;
+    let idle = idle_wal(src)?;
+    let conn = open_source(src, idle)?;
+    let count = do_backup(conn, dest)?;
+    if idle && (!idle_wal(src)? || fs::metadata(src)?.modified()? != modified) {
+        anyhow::bail!("SQLite source changed during snapshot: {}", src.display());
+    }
+    Ok(count)
 }
 
 fn do_backup(conn: Connection, dest: &Path) -> Result<u64> {
@@ -76,10 +116,13 @@ fn do_backup(conn: Connection, dest: &Path) -> Result<u64> {
 }
 
 fn open_immutable(path: &Path) -> Result<Connection> {
+    let path = std::path::absolute(path)?;
     let encoded = path
-        .to_string_lossy()
+        .to_str()
+        .context("non-UTF-8 SQLite path")?
         .replace('%', "%25")
-        .replace('?', "%3F");
+        .replace('?', "%3F")
+        .replace('#', "%23");
     let uri = format!("file:{encoded}?immutable=1");
     Connection::open_with_flags(
         uri,
@@ -103,7 +146,7 @@ pub fn row_count(path: &Path) -> Result<u64> {
 }
 
 fn content_count(conn: &Connection) -> Result<u64> {
-    for table in ["gen_metadata", "steps", "threads"] {
+    for table in ["gen_metadata", "steps", "threads", "conversation_summaries"] {
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
             [table],

@@ -116,6 +116,7 @@ pub struct Filters {
     pub until: Option<i64>,
     pub agents: Option<Vec<Agent>>,
     pub hosts: Option<Vec<String>>,
+    pub session_key: Option<String>,
     pub project: Option<String>,
     pub model: Option<String>,
     pub search: Option<String>,
@@ -178,6 +179,24 @@ pub struct IngestStats {
     pub duration_ms: u128,
 }
 
+impl IngestStats {
+    pub fn ensure_complete(&self) -> Result<()> {
+        if !self.errors.is_empty() {
+            anyhow::bail!(
+                "index incomplete ({} errors): {}",
+                self.errors.len(),
+                self.errors
+                    .iter()
+                    .take(20)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
+        Ok(())
+    }
+}
+
 pub struct Index {
     conn: Connection,
     pub path: PathBuf,
@@ -187,6 +206,16 @@ impl Index {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
+        }
+        match util::create_private(path) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !path.symlink_metadata()?.is_file() {
+                    anyhow::bail!("expected a regular index file: {}", path.display());
+                }
+                util::restrict_permissions(path);
+            }
+            Err(err) => return Err(err.into()),
         }
         let conn =
             Connection::open(path).with_context(|| format!("opening index {}", path.display()))?;
@@ -236,6 +265,13 @@ impl Index {
         self.ingest_with_progress(cfg, opts, |_| {})
     }
 
+    pub fn is_for_archive(&self, cfg: &Config) -> bool {
+        let Ok(root) = cfg.archive_dir().canonicalize() else {
+            return false;
+        };
+        self.get_meta("archive_root").as_deref() == Some(root.to_string_lossy().as_ref())
+    }
+
     pub fn ingest_with_progress<F>(
         &mut self,
         cfg: &Config,
@@ -255,12 +291,45 @@ impl Index {
             return Ok(stats);
         }
 
+        // AGENTARC_ARCHIVE and the configuration page can switch archives
+        // without changing the cache path. Never reuse another tree's rows.
+        let root = archive.canonicalize()?;
+        let root = root.to_string_lossy();
+        if self
+            .get_meta("archive_root")
+            .is_some_and(|cached| cached != root)
+        {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "DELETE FROM usage; DELETE FROM sessions; DELETE FROM files;
+                 DELETE FROM ag_meta; DELETE FROM codex_threads; DELETE FROM meta;",
+            )?;
+            tx.commit()?;
+        }
+        self.set_meta("archive_root", &root)?;
+
+        // Older cache keys omitted the host. Qualify those rows and re-parse
+        // on the next visit, including files a different host had displaced.
+        if self.get_meta("host_paths").is_none() {
+            let tx = self.conn.transaction()?;
+            tx.execute("DELETE FROM codex_threads", [])?;
+            tx.execute("UPDATE files SET archive_path='hosts/' || host || '/' || archive_path, parser_version=0", [])?;
+            tx.execute(
+                "UPDATE usage SET archive_path='hosts/' || host || '/' || archive_path",
+                [],
+            )?;
+            tx.execute("INSERT INTO meta(key,value) VALUES('host_paths','1')", [])?;
+            tx.commit()?;
+        }
+
         let mut source_map: HashMap<(String, String, String), String> = HashMap::new();
         let mut hosts: Vec<String> = Vec::new();
         let hosts_dir = archive.join("hosts");
-        if hosts_dir.is_dir() {
-            for e in std::fs::read_dir(&hosts_dir)?.flatten() {
-                if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+        util::check_archive_path(&archive, &hosts_dir)?;
+        if hosts_dir.try_exists()? {
+            for e in std::fs::read_dir(&hosts_dir)? {
+                let e = e?;
+                if !e.file_type()?.is_dir() {
                     continue;
                 }
                 let host = e.file_name().to_string_lossy().to_string();
@@ -280,11 +349,13 @@ impl Index {
         }
 
         let mut seen: HashSet<String> = HashSet::new();
+        let mut superseded = HashSet::new();
         let mut tasks: Vec<ParseTask> = Vec::new();
         for host in &hosts {
             let host_dir = hosts_dir.join(host);
             for entry in WalkDir::new(&host_dir).follow_links(false) {
-                let Ok(entry) = entry else { continue };
+                // A partial traversal is not proof the unseen files were removed.
+                let entry = entry?;
                 if !entry.file_type().is_file() {
                     continue;
                 }
@@ -316,7 +387,12 @@ impl Index {
                 }
                 let agent_rel = comps.as_path().to_string_lossy().to_string();
                 let archive_rel = rel_str.clone();
-                seen.insert(archive_rel.clone());
+                let file_key = format!("hosts/{host}/{archive_rel}");
+                if agent == Agent::Dsh && has_newer_dsh_version(path)? {
+                    superseded.insert(file_key);
+                    continue;
+                }
+                seen.insert(file_key.clone());
 
                 let meta = match std::fs::metadata(path) {
                     Ok(m) => m,
@@ -330,27 +406,37 @@ impl Index {
                 let size = meta.len();
 
                 if Self::is_meta_file(agent, &agent_rel) {
-                    if !opts.force && self.file_unchanged(&archive_rel, size, mtime) {
+                    if !opts.force && self.file_unchanged(&file_key, size, mtime) {
                         stats.files_skipped += 1;
                         continue;
                     }
                     let r = self.ingest_meta_file(agent, host, path, &archive_rel);
                     match r {
                         Ok((_n, warns)) => {
+                            self.record_file(
+                                &file_key,
+                                host,
+                                agent,
+                                size,
+                                mtime,
+                                0,
+                                0,
+                                &[],
+                                "meta",
+                            )?;
                             stats.metadata_files += 1;
                             stats.warnings += warns;
                             changed = true;
                         }
                         Err(e) => stats.errors.push(format!("{archive_rel}: {e:#}")),
                     }
-                    self.record_file(&archive_rel, host, agent, size, mtime, 0, 0, &[], "meta")?;
                     continue;
                 }
 
                 if !Self::is_parseable(agent, &agent_rel) {
                     continue;
                 }
-                if !opts.force && self.file_unchanged(&archive_rel, size, mtime) {
+                if !opts.force && self.file_unchanged(&file_key, size, mtime) {
                     stats.files_skipped += 1;
                     continue;
                 }
@@ -363,6 +449,7 @@ impl Index {
                     host: host.clone(),
                     agent,
                     archive_rel,
+                    file_key,
                     source_path,
                     size,
                     mtime,
@@ -404,9 +491,9 @@ impl Index {
                             s.source_path = task.source_path.clone();
                         }
                     }
-                    self.insert_usage(&p, &task.archive_rel)?;
+                    self.insert_usage(&p, &task)?;
                     self.record_file(
-                        &task.archive_rel,
+                        &task.file_key,
                         &task.host,
                         task.agent,
                         task.size,
@@ -426,18 +513,20 @@ impl Index {
             }
         }
 
-        // Drop index rows for archive files that no longer exist. Never prune
-        // after a filtered ingest: an agent/host filter would otherwise delete
-        // the rows of every other agent.
-        if opts.agents.is_none() && opts.hosts.is_none() {
-            self.prune_missing(&seen)?;
+        // A filtered scan only retires versions positively identified as older.
+        let full_scan = opts.agents.is_none() && opts.hosts.is_none();
+        if full_scan || !superseded.is_empty() {
+            self.prune_missing(&seen, &superseded, full_scan)?;
         }
         let post_done = self
             .get_meta("post_process_version")
             .and_then(|v| v.parse::<i64>().ok())
             == Some(POST_PROCESS_VERSION);
-        if changed || opts.force || !post_done {
-            self.post_process(cfg)?;
+        let aliases = serde_json::to_string(&cfg.projects.aliases)?;
+        let aliases_changed = self.get_meta("project_aliases").as_deref() != Some(&aliases);
+        if changed || opts.force || !post_done || aliases_changed {
+            self.post_process(cfg, aliases_changed)?;
+            self.set_meta("project_aliases", &aliases)?;
             self.set_meta("post_process_version", &POST_PROCESS_VERSION.to_string())?;
         }
         stats.duration_ms = started.elapsed().as_millis();
@@ -508,12 +597,16 @@ impl Index {
             Agent::Codex => {
                 let rows = read_codex_threads(path)?;
                 let tx = self.conn.transaction()?;
-                tx.execute("DELETE FROM codex_threads", [])?;
+                // A copied session can have a different title/cwd on each host.
+                tx.execute(
+                    "DELETE FROM codex_threads WHERE instr(thread_id, ?1)=1",
+                    [adapters::session_key(host, agent, "")],
+                )?;
                 for (id, title, cwd, model, tokens) in &rows {
                     tx.execute(
                         "INSERT OR REPLACE INTO codex_threads(thread_id,title,cwd,model,tokens_used)
                          VALUES(?1,?2,?3,?4,?5)",
-                        params![id, title, cwd, model, tokens],
+                        params![adapters::session_key(host, agent, id), title, cwd, model, tokens],
                     )?;
                 }
                 tx.commit()?;
@@ -522,7 +615,10 @@ impl Index {
             Agent::AntigravityCli | Agent::AntigravityIde => {
                 let metas = antigravity::parse_meta_file(agent, path, host)?;
                 let tx = self.conn.transaction()?;
-                tx.execute("DELETE FROM ag_meta WHERE archive_path=?1", [archive_rel])?;
+                tx.execute(
+                    "DELETE FROM ag_meta WHERE archive_path=?1 AND host=?2",
+                    [archive_rel, host],
+                )?;
                 for m in &metas {
                     tx.execute(
                         "INSERT OR REPLACE INTO ag_meta(conversation_id,agent,host,archive_path,title,cwd,step_count,start_ms,end_ms,layout,parent_conversation_id)
@@ -579,10 +675,13 @@ impl Index {
         Ok(())
     }
 
-    fn insert_usage(&mut self, parsed: &ParsedFile, archive_rel: &str) -> Result<()> {
+    fn insert_usage(&mut self, parsed: &ParsedFile, task: &ParseTask) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM usage WHERE archive_path=?1", [archive_rel])?;
-        tx.execute("DELETE FROM sessions WHERE archive_path=?1", [archive_rel])?;
+        tx.execute("DELETE FROM usage WHERE archive_path=?1", [&task.file_key])?;
+        tx.execute(
+            "DELETE FROM sessions WHERE archive_path=?1 AND host=?2",
+            [&task.archive_rel, &task.host],
+        )?;
         for s in &parsed.sessions {
             let models = serde_json::to_string(&s.models)?;
             let warnings = serde_json::to_string(&s.parse_warnings)?;
@@ -619,7 +718,7 @@ impl Index {
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
                 params![
                     u.dedup_key,
-                    archive_rel,
+                    task.file_key,
                     u.agent.as_str(),
                     u.host,
                     u.session_key,
@@ -677,19 +776,37 @@ impl Index {
         Ok(())
     }
 
-    fn prune_missing(&self, seen: &HashSet<String>) -> Result<()> {
-        let mut stmt = self.conn.prepare("SELECT archive_path FROM files")?;
-        let rows: Vec<String> = stmt
-            .query_map([], |r| r.get(0))?
-            .filter_map(|r| r.ok())
-            .collect();
+    fn prune_missing(
+        &self,
+        seen: &HashSet<String>,
+        superseded: &HashSet<String>,
+        full_scan: bool,
+    ) -> Result<()> {
+        let mut stmt = self.conn.prepare("SELECT host, archive_path FROM files")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
         drop(stmt);
-        for path in rows {
-            if !seen.contains(&path) {
+        for (host, path) in rows {
+            if (full_scan && !seen.contains(&path)) || superseded.contains(&path) {
+                let prefix = format!("hosts/{host}/");
+                let rel = path.strip_prefix(&prefix).unwrap_or(&path);
+                if rel == "codex/state.sqlite" {
+                    self.conn.execute(
+                        "DELETE FROM codex_threads WHERE instr(thread_id, ?1)=1",
+                        [adapters::session_key(&host, Agent::Codex, "")],
+                    )?;
+                }
                 self.conn
                     .execute("DELETE FROM usage WHERE archive_path=?1", [&path])?;
-                self.conn
-                    .execute("DELETE FROM sessions WHERE archive_path=?1", [&path])?;
+                self.conn.execute(
+                    "DELETE FROM sessions WHERE archive_path=?1 AND host=?2",
+                    [rel, &host],
+                )?;
+                self.conn.execute(
+                    "DELETE FROM ag_meta WHERE archive_path=?1 AND host=?2",
+                    [rel, &host],
+                )?;
                 self.conn
                     .execute("DELETE FROM files WHERE archive_path=?1", [&path])?;
             }
@@ -697,7 +814,7 @@ impl Index {
         Ok(())
     }
 
-    fn post_process(&mut self, cfg: &Config) -> Result<()> {
+    fn post_process(&mut self, cfg: &Config, aliases_changed: bool) -> Result<()> {
         // Antigravity: apply summary metadata (title/cwd/time) to parsed
         // conversations, and create sessions for conversations we only know
         // from the summary index.
@@ -770,15 +887,17 @@ impl Index {
                     title=COALESCE(?2, NULLIF(title,'')),
                     cwd=COALESCE(?3, cwd),
                     project=CASE WHEN ?4 <> '' THEN ?4 ELSE project END
-                 WHERE agent='codex' AND session_id=?1",
+                 WHERE agent='codex' AND key=?1",
                 params![id, title, cwd, project],
             )?;
         }
 
-        // Any session with a cwd but no project (e.g. metadata supplied later).
-        let mut stmt = self
-            .conn
-            .prepare("SELECT key, cwd FROM sessions WHERE project='' AND cwd IS NOT NULL")?;
+        // Revisit cached project names when aliases are edited or removed.
+        let mut stmt = self.conn.prepare(if aliases_changed {
+            "SELECT key, cwd FROM sessions WHERE cwd IS NOT NULL"
+        } else {
+            "SELECT key, cwd FROM sessions WHERE project='' AND cwd IS NOT NULL"
+        })?;
         let rows: Vec<(String, String)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .filter_map(|r| r.ok())
@@ -851,12 +970,19 @@ impl Index {
     // -----------------------------------------------------------------------
 
     pub fn load_events(&self, filters: &Filters) -> Result<Vec<UsageEvent>> {
+        let mut events = self.load_event_candidates(filters)?;
+        let mut seen = HashSet::new();
+        events.retain(|e| seen.insert(e.dedup_key.clone()));
+        Ok(events)
+    }
+
+    /// Keep copies until host and agent filtering is complete. The TUI
+    /// changes those filters in memory without re-reading SQLite.
+    pub(crate) fn load_event_candidates(&self, filters: &Filters) -> Result<Vec<UsageEvent>> {
         let mut sql = String::from(
             "SELECT u.dedup_key,u.agent,u.host,u.session_key,u.ts,u.model_raw,u.model,u.provider,
                     u.fresh_input,u.cache_read,u.cache_write_5m,u.cache_write_1h,u.output,u.reasoning,u.reported_cost_usd
              FROM usage u
-             JOIN (SELECT dedup_key, MIN(rowid) AS r FROM usage GROUP BY dedup_key) d
-               ON d.r = u.rowid
              WHERE 1=1",
         );
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
@@ -890,7 +1016,11 @@ impl Index {
             sql.push_str(" AND u.model_raw = ?");
             vals.push(model.clone().into());
         }
-        sql.push_str(" ORDER BY u.ts");
+        if let Some(key) = &filters.session_key {
+            sql.push_str(" AND u.session_key = ?");
+            vals.push(key.clone().into());
+        }
+        sql.push_str(" ORDER BY u.ts, u.host, u.archive_path, u.rowid");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(vals), |r| {
             let agent: String = r.get(1)?;
@@ -952,6 +1082,10 @@ impl Index {
             sql.push_str(" AND project = ?");
             vals.push(project.clone().into());
         }
+        if let Some(key) = &filters.session_key {
+            sql.push_str(" AND key = ?");
+            vals.push(key.clone().into());
+        }
         sql.push_str(" ORDER BY started_at DESC");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(vals), |r| {
@@ -993,6 +1127,9 @@ impl Index {
     }
 
     pub fn session(&self, key_or_prefix: &str) -> Result<Option<SessionInfo>> {
+        if key_or_prefix.is_empty() {
+            return Ok(None);
+        }
         let filter = Filters::default();
         let sessions = self.load_sessions(&filter)?;
         if let Some(exact) = sessions.iter().find(|s| s.key == key_or_prefix) {
@@ -1000,16 +1137,13 @@ impl Index {
         }
         // A full session id should win over its subagent transcripts (which
         // share the same id as a prefix).
-        if let Some(exact) = sessions
-            .iter()
-            .find(|s| s.session_id == key_or_prefix && !s.is_subagent)
-            .or_else(|| sessions.iter().find(|s| s.session_id == key_or_prefix))
-        {
-            return Ok(Some(exact.clone()));
+        let mut exact = sessions.iter().filter(|s| s.session_id == key_or_prefix);
+        if let Some(first) = exact.next() {
+            return Ok(exact.next().is_none().then(|| first.clone()));
         }
         let matches: Vec<&SessionInfo> = sessions
             .iter()
-            .filter(|s| s.session_id.starts_with(key_or_prefix) || s.key.contains(key_or_prefix))
+            .filter(|s| s.session_id.starts_with(key_or_prefix) || s.key.starts_with(key_or_prefix))
             .collect();
         Ok(match matches.len() {
             1 => Some(matches[0].clone()),
@@ -1202,6 +1336,7 @@ struct ParseTask {
     host: String,
     agent: Agent,
     archive_rel: String,
+    file_key: String,
     source_path: String,
     size: u64,
     mtime: i64,
@@ -1219,6 +1354,21 @@ struct AgMetaRow {
     end_ms: i64,
     layout: String,
     parent_conversation_id: Option<String>,
+}
+
+fn has_newer_dsh_version(path: &Path) -> Result<bool> {
+    let Some(version) = archive::dsh_version(path) else {
+        return Ok(false);
+    };
+    for entry in std::fs::read_dir(path.parent().context("missing DSH session directory")?)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && archive::dsh_version(&entry.path()).is_some_and(|v| v > version)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn strip_ide_prefix(rel: &str) -> &str {
@@ -1267,6 +1417,15 @@ fn read_codex_threads(
 
 /// Delete and recreate the index from the archive (all hosts).
 pub fn rebuild(cfg: &Config) -> Result<IngestStats> {
+    let archive = cfg.archive_dir();
+    if !archive.is_dir() {
+        anyhow::bail!("archive {} is unavailable", archive.display());
+    }
+    let hosts_dir = archive.join("hosts");
+    util::check_archive_path(&archive, &hosts_dir)?;
+    if hosts_dir.try_exists()? {
+        std::fs::read_dir(hosts_dir)?;
+    }
     let path = cfg.index_path();
     if path.exists() {
         let _ = std::fs::remove_file(&path);
@@ -1293,13 +1452,14 @@ pub fn load_transcript(cfg: &Config, session: &SessionInfo) -> Result<Vec<crate:
         .join("hosts")
         .join(&session.host)
         .join(&session.archive_path);
+    util::check_archive_path(&cfg.archive_dir(), &path)?;
     match session.agent {
         Agent::Claude => crate::adapters::claude::read_messages(&path),
         Agent::Codex => crate::adapters::codex::read_messages(&path),
         Agent::Pi => crate::adapters::pi::read_messages(&path),
         Agent::Dsh => crate::adapters::dsh::read_messages(&path),
         Agent::AntigravityCli | Agent::AntigravityIde => {
-            if let Some(transcript) = find_antigravity_transcript(cfg, session) {
+            if let Some(transcript) = find_antigravity_transcript(cfg, session)? {
                 antigravity::read_transcript(&transcript)
             } else {
                 Ok(Vec::new())
@@ -1308,23 +1468,25 @@ pub fn load_transcript(cfg: &Config, session: &SessionInfo) -> Result<Vec<crate:
     }
 }
 
-fn find_antigravity_transcript(cfg: &Config, session: &SessionInfo) -> Option<PathBuf> {
+fn find_antigravity_transcript(cfg: &Config, session: &SessionInfo) -> Result<Option<PathBuf>> {
+    if session.session_id.is_empty()
+        || session.session_id.contains('/')
+        || matches!(session.session_id.as_str(), "." | "..")
+    {
+        anyhow::bail!("invalid Antigravity conversation id");
+    }
     let host_root = cfg.archive_dir().join("hosts").join(&session.host);
     let agent_root = host_root.join(session.agent.archive_dir());
-    let rel_parent = Path::new(&session.archive_path)
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let mut candidates = Vec::new();
     for prefix in ["", "antigravity/", "antigravity-ide/"] {
-        candidates.push(
-            agent_root
-                .join(prefix)
-                .join("brain")
-                .join(&session.session_id)
-                .join(".system_generated/logs/transcript_full.jsonl"),
-        );
+        let candidate = agent_root
+            .join(prefix)
+            .join("brain")
+            .join(&session.session_id)
+            .join(".system_generated/logs/transcript_full.jsonl");
+        util::check_archive_path(&cfg.archive_dir(), &candidate)?;
+        if candidate.try_exists()? {
+            return Ok(Some(candidate));
+        }
     }
-    let _ = rel_parent;
-    candidates.into_iter().find(|p| p.exists())
+    Ok(None)
 }

@@ -260,11 +260,6 @@ impl App {
     fn new(cfg: Config, pricing: Pricing, index: Index) -> Result<Self> {
         let tz = cfg.timezone();
         let agents = Agent::ALL.to_vec();
-        let last_sync = index
-            .get_meta("last_sync")
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|v| v.get("at").and_then(|a| a.as_i64()))
-            .map(|ms| util::fmt_ts(ms, &tz, "%Y-%m-%d %H:%M"));
         let first_run = !util::config_path().exists();
         let config_form = first_run.then(|| ConfigForm::new(cfg.clone(), true));
         let mut app = App {
@@ -289,7 +284,7 @@ impl App {
             popup_selected: 0,
             heatmap_by_cost: false,
             status: String::new(),
-            last_sync,
+            last_sync: None,
             quit: false,
             sync_rx: None,
             sync_view: None,
@@ -300,9 +295,27 @@ impl App {
         Ok(app)
     }
 
+    fn clear_archive(&mut self) {
+        self.base_events.clear();
+        self.base_sessions.clear();
+        self.all_hosts.clear();
+        self.selected_hosts.clear();
+        self.last_sync = None;
+    }
+
     fn reload(&mut self) -> Result<()> {
+        if !self.index.is_for_archive(&self.cfg) {
+            self.clear_archive();
+            return Ok(());
+        }
         let filters = crate::index::Filters::default();
-        self.base_events = self.index.load_events(&filters)?;
+        self.last_sync = self
+            .index
+            .get_meta("last_sync")
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| v.get("at").and_then(|a| a.as_i64()))
+            .map(|ms| util::fmt_ts(ms, &self.tz, "%Y-%m-%d %H:%M"));
+        self.base_events = self.index.load_event_candidates(&filters)?;
         self.base_sessions = self.index.load_sessions(&filters)?;
         self.all_hosts = self
             .base_sessions
@@ -341,6 +354,7 @@ impl App {
         let hosts = self.active_hosts();
         let agent_set: HashSet<Agent> = agents.iter().copied().collect();
         let host_set: HashSet<String> = hosts.iter().cloned().collect();
+        let mut seen = HashSet::new();
         self.visible_events = self
             .base_events
             .iter()
@@ -348,6 +362,7 @@ impl App {
                 agent_set.contains(&e.agent)
                     && host_set.contains(&e.host)
                     && start.is_none_or(|s| e.ts >= s)
+                    && seen.insert(e.dedup_key.as_str())
             })
             .cloned()
             .collect();
@@ -459,8 +474,6 @@ impl App {
                     self.sync_view = None;
                     self.status = message;
                     if ok {
-                        self.last_sync =
-                            Some(util::fmt_ts(util::now_ms(), &self.tz, "%Y-%m-%d %H:%M"));
                         if let Err(e) = self.reload() {
                             self.status = format!("reload failed: {e:#}");
                         }
@@ -676,14 +689,20 @@ impl App {
             self.config_page = None;
             if run_sync_after {
                 self.start_sync();
+            } else if self.cfg.archive_dir().is_dir() && !self.index.is_for_archive(&self.cfg) {
+                self.start_index();
             }
         }
         Ok(())
     }
 
     fn apply_config(&mut self, cfg: Config) {
+        let switched = self.cfg.archive_dir() != cfg.archive_dir();
         self.cfg = cfg;
         self.tz = self.cfg.timezone();
+        if switched {
+            self.clear_archive();
+        }
         self.recompute();
     }
 
@@ -1395,6 +1414,12 @@ fn run_sync_job(cfg: Config, tx: Sender<SyncUpdate>) {
         let _ = tx_progress.send(SyncUpdate::Sync(p.clone()));
     });
     match result {
+        Ok(summary) if !summary.errors.is_empty() => {
+            let _ = tx.send(SyncUpdate::Finished {
+                ok: false,
+                message: format!("sync incomplete: {}", summary.errors[0]),
+            });
+        }
         Ok(summary) => run_index_job(cfg, tx, Some(summary.summary_line())),
         Err(e) => {
             let _ = tx.send(SyncUpdate::Finished {
@@ -1407,7 +1432,7 @@ fn run_sync_job(cfg: Config, tx: Sender<SyncUpdate>) {
 
 fn run_index_job(cfg: Config, tx: Sender<SyncUpdate>, sync_line: Option<String>) {
     let index_path = cfg.index_path();
-    let mut idx = match Index::open(&index_path) {
+    let idx = match Index::open(&index_path) {
         Ok(idx) => idx,
         Err(e) => {
             let _ = tx.send(SyncUpdate::Finished {
@@ -1417,21 +1442,34 @@ fn run_index_job(cfg: Config, tx: Sender<SyncUpdate>, sync_line: Option<String>)
             return;
         }
     };
+    index_archive(idx, cfg, tx, sync_line);
+}
+
+fn index_archive(mut idx: Index, cfg: Config, tx: Sender<SyncUpdate>, sync_line: Option<String>) {
     let tx_progress = tx.clone();
     let result = idx.ingest_with_progress(&cfg, &IngestOptions::default(), move |p| {
         let _ = tx_progress.send(SyncUpdate::Index(p.clone()));
     });
     match result {
         Ok(stats) => {
-            let _ = idx.set_meta(
-                "last_sync",
-                &serde_json::json!({
-                    "at": util::now_ms(),
-                    "host": cfg.host_name(),
-                    "summary": sync_line,
-                })
-                .to_string(),
-            );
+            if let Err(err) = stats.ensure_complete() {
+                let _ = tx.send(SyncUpdate::Finished {
+                    ok: false,
+                    message: err.to_string(),
+                });
+                return;
+            }
+            if sync_line.is_some() {
+                let _ = idx.set_meta(
+                    "last_sync",
+                    &serde_json::json!({
+                        "at": util::now_ms(),
+                        "host": cfg.host_name(),
+                        "summary": sync_line,
+                    })
+                    .to_string(),
+                );
+            }
             let suffix = sync_line.map(|s| format!(" · {s}")).unwrap_or_default();
             let _ = tx.send(SyncUpdate::Finished {
                 ok: true,
@@ -1464,7 +1502,7 @@ pub fn run(cfg: Config) -> Result<()> {
     if app.config_page.is_none() {
         if app.cfg.sync_on_start {
             app.start_sync();
-        } else if app.index.last_index_ms() == 0 {
+        } else if app.index.last_index_ms() == 0 || !app.index.is_for_archive(&app.cfg) {
             app.start_index();
         }
     }
@@ -1487,4 +1525,31 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexing_alone_preserves_last_successful_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            archive_dir: dir.path().join("archive").display().to_string(),
+            ..Default::default()
+        };
+        std::fs::create_dir_all(cfg.archive_dir()).unwrap();
+        let path = dir.path().join("index.sqlite");
+        let mut index = Index::open(&path).unwrap();
+        index.ingest(&cfg, &IngestOptions::default()).unwrap();
+        index.set_meta("last_sync", "before").unwrap();
+        let (tx, rx) = mpsc::channel();
+        index_archive(index, cfg, tx, None);
+        assert!(matches!(
+            rx.into_iter().last(),
+            Some(SyncUpdate::Finished { ok: true, .. })
+        ));
+        let index = Index::open(&path).unwrap();
+        assert_eq!(index.get_meta("last_sync").as_deref(), Some("before"));
+    }
 }

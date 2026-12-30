@@ -19,6 +19,15 @@ const LITELLM_URL: &str =
 const EMBEDDED: &str = include_str!("../assets/pricing_snapshot.json");
 
 #[derive(Clone, Debug, Default)]
+pub struct PriceTier {
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64>,
+    pub cache_write_5m: Option<f64>,
+    pub cache_write_1h: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct ModelPrice {
     pub input: f64,
     pub output: f64,
@@ -29,6 +38,8 @@ pub struct ModelPrice {
     pub output_above_200k: Option<f64>,
     pub cache_read_above_200k: Option<f64>,
     pub cache_write_above_200k: Option<f64>,
+    /// Exclusive input-token thresholds from LiteLLM.
+    pub tiers: BTreeMap<i64, PriceTier>,
 }
 
 impl ModelPrice {
@@ -36,6 +47,29 @@ impl ModelPrice {
         let f = |k: &str| v.get(k).and_then(|x| x.as_f64());
         let input = f("input_cost_per_token")?;
         let output = f("output_cost_per_token")?;
+        let mut tiers = BTreeMap::<i64, PriceTier>::new();
+        for (key, value) in v.as_object()? {
+            let Some((field, suffix)) = key.rsplit_once("_above_") else {
+                continue;
+            };
+            let Some(limit) = suffix
+                .strip_suffix("k_tokens")
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Some(rate) = value.as_f64() else { continue };
+            let tier = tiers.entry(i64::from(limit) * 1000).or_default();
+            match field {
+                "input_cost_per_token" => tier.input = Some(rate),
+                "output_cost_per_token" => tier.output = Some(rate),
+                "cache_read_input_token_cost" => tier.cache_read = Some(rate),
+                "cache_creation_input_token_cost" => tier.cache_write_5m = Some(rate),
+                "cache_creation_input_token_cost_above_1hr" => tier.cache_write_1h = Some(rate),
+                _ => {}
+            }
+        }
+        let at_200k = tiers.get(&200_000).cloned().unwrap_or_default();
         Some(ModelPrice {
             input,
             output,
@@ -45,14 +79,11 @@ impl ModelPrice {
             cache_write_5m: f("cache_creation_input_token_cost").unwrap_or(0.0),
             cache_write_1h: f("cache_creation_input_token_cost_above_1hr")
                 .or_else(|| f("cache_creation_input_token_cost_above_12hr")),
-            input_above_200k: f("input_cost_per_token_above_200k_tokens")
-                .or_else(|| f("input_cost_per_token_above_100k_tokens")),
-            output_above_200k: f("output_cost_per_token_above_200k_tokens")
-                .or_else(|| f("output_cost_per_token_above_100k_tokens")),
-            cache_read_above_200k: f("cache_read_input_token_cost_above_200k_tokens")
-                .or_else(|| f("cache_read_input_token_cost_above_100k_tokens")),
-            cache_write_above_200k: f("cache_creation_input_token_cost_above_200k_tokens")
-                .or_else(|| f("cache_creation_input_token_cost_above_100k_tokens")),
+            input_above_200k: at_200k.input,
+            output_above_200k: at_200k.output,
+            cache_read_above_200k: at_200k.cache_read,
+            cache_write_above_200k: at_200k.cache_write_5m,
+            tiers,
         })
     }
 
@@ -154,22 +185,19 @@ impl Pricing {
                     cache_read: o.cache_read / 1e6,
                     cache_write_5m: o.cache_write / 1e6,
                     cache_write_1h: o.cache_write_1h.map(|v| v / 1e6),
-                    input_above_200k: None,
-                    output_above_200k: None,
-                    cache_read_above_200k: None,
-                    cache_write_above_200k: None,
+                    ..Default::default()
                 },
             );
         }
     }
 
     pub fn is_stale(&self) -> bool {
-        let Some(mtime) = self.fetched_at else {
-            return true;
-        };
         if self.refresh_days == 0 {
             return false;
         }
+        let Some(mtime) = self.fetched_at else {
+            return true;
+        };
         util::now_ms() - mtime > (self.refresh_days as i64) * 86_400_000
     }
 
@@ -279,28 +307,19 @@ impl Pricing {
         }
         let (price, _why) = self.price_for(&e.model_raw)?;
         let total_input = e.fresh_input + e.cache_read + e.cache_write_5m + e.cache_write_1h;
-        let tiered = total_input > 200_000;
-        let input_rate = if tiered {
-            price.input_above_200k.unwrap_or(price.input)
-        } else {
-            price.input
-        };
-        let output_rate = if tiered {
-            price.output_above_200k.unwrap_or(price.output)
-        } else {
-            price.output
-        };
-        let cache_read_rate = if tiered {
-            price.cache_read_above_200k.unwrap_or(price.cache_read)
-        } else {
-            price.cache_read
-        };
-        let cache_write_rate = if tiered {
-            price.cache_write_above_200k.unwrap_or(price.cache_write_5m)
-        } else {
-            price.cache_write_5m
-        };
-        let cache_write_1h_rate = price.cache_write_1h.unwrap_or(cache_write_rate);
+        let mut input_rate = price.input;
+        let mut output_rate = price.output;
+        let mut cache_read_rate = price.cache_read;
+        let mut cache_write_rate = price.cache_write_5m;
+        let mut one_hour = price.cache_write_1h;
+        for (_, tier) in price.tiers.range(..total_input) {
+            input_rate = tier.input.unwrap_or(input_rate);
+            output_rate = tier.output.unwrap_or(output_rate);
+            cache_read_rate = tier.cache_read.unwrap_or(cache_read_rate);
+            cache_write_rate = tier.cache_write_5m.unwrap_or(cache_write_rate);
+            one_hour = tier.cache_write_1h.or(one_hour);
+        }
+        let cache_write_1h_rate = one_hour.unwrap_or(cache_write_rate);
         let usd = e.fresh_input as f64 * input_rate
             + e.cache_read as f64 * cache_read_rate
             + e.cache_write_5m as f64 * cache_write_rate

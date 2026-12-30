@@ -108,6 +108,15 @@ fn test_config(archive: &Path) -> Config {
 }
 
 #[test]
+fn index_starts_with_private_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("index.sqlite");
+    let _index = Index::open(&path).unwrap();
+    assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+}
+
+#[test]
 fn indexes_every_adapter_with_global_dedup() {
     let temp = tempdir().unwrap();
     let archive = temp.path().join("archive");
@@ -322,4 +331,356 @@ fn dedup_survives_reparsing_one_of_two_files() {
         1,
         "the other copy still provides the responseId"
     );
+}
+
+#[test]
+fn identical_relative_paths_on_different_hosts_are_independent() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    let relative = "pi/sessions/shared.jsonl";
+    let mut paths = Vec::new();
+    for host in ["alpha", "beta"] {
+        let path = archive.join("hosts").join(host).join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let data = include_str!("fixtures/pi/basic.jsonl").replace("resp-1", host);
+        fs::write(&path, data).unwrap();
+        paths.push(path);
+    }
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert_eq!(index.counts().unwrap(), (2, 2, 2, 2));
+    assert_eq!(
+        index
+            .ingest(&cfg, &IngestOptions::default())
+            .unwrap()
+            .files_parsed,
+        0
+    );
+    fs::remove_file(&paths[0]).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert_eq!(index.counts().unwrap(), (1, 1, 1, 1));
+    let session = index.session("beta:pi:sess-pi").unwrap().unwrap();
+    assert_eq!(session.archive_path, relative);
+    assert!(
+        !agentarc::index::load_transcript(&cfg, &session)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn existing_host_relative_index_is_refreshed_in_place() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let path = archive.join("hosts/first/pi/sessions/session.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::copy("tests/fixtures/pi/basic.jsonl", &path).unwrap();
+    let cfg = test_config(&archive);
+    let db = temp.path().join("index.sqlite");
+    let mut index = Index::open(&db).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "UPDATE files SET archive_path='pi/sessions/session.jsonl';
+         UPDATE usage SET archive_path='pi/sessions/session.jsonl';
+         DELETE FROM meta WHERE key='host_paths';",
+        )
+        .unwrap();
+    assert_eq!(
+        index
+            .ingest(&cfg, &IngestOptions::default())
+            .unwrap()
+            .files_parsed,
+        1
+    );
+    assert_eq!(index.counts().unwrap(), (1, 1, 1, 1));
+    assert_eq!(
+        index
+            .ingest(&cfg, &IngestOptions::default())
+            .unwrap()
+            .files_parsed,
+        0
+    );
+}
+
+#[test]
+fn select_hosts_before_collapsing_forked_usage() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let cfg = test_config(&archive);
+    for host in ["alpha", "beta"] {
+        let dir = archive.join("hosts").join(host).join("pi/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy("tests/fixtures/pi/basic.jsonl", dir.join("same.jsonl")).unwrap();
+    }
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert_eq!(index.load_events(&Filters::default()).unwrap().len(), 1);
+    for host in ["alpha", "beta"] {
+        let filtered = index
+            .load_events(&Filters {
+                hosts: Some(vec![host.into()]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(filtered.len(), 1, "missing duplicate on {host}");
+        assert_eq!(filtered[0].host, host);
+    }
+}
+
+#[test]
+fn codex_thread_titles_stay_with_their_host() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    for host in ["alpha", "beta"] {
+        let dir = archive.join("hosts").join(host).join("codex");
+        fs::create_dir_all(dir.join("sessions")).unwrap();
+        fs::copy(
+            "tests/fixtures/codex/basic.jsonl",
+            dir.join("sessions/s.jsonl"),
+        )
+        .unwrap();
+        let db = Connection::open(dir.join("state.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT, title TEXT, cwd TEXT, model TEXT, tokens_used INTEGER)",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO threads (id,title) VALUES ('codex-1',?1)",
+            [host],
+        )
+        .unwrap();
+    }
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    for host in ["alpha", "beta"] {
+        let session = index
+            .session(&format!("{host}:codex:codex-1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.title.as_deref(), Some(host));
+    }
+}
+
+#[test]
+fn failed_metadata_is_retried_even_if_the_file_is_unchanged() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let dir = archive.join("hosts/testhost/codex");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state.sqlite"), "incomplete").unwrap();
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    for _ in 0..2 {
+        let stats = index.ingest(&cfg, &IngestOptions::default()).unwrap();
+        assert_eq!(stats.errors.len(), 1);
+        assert_eq!(stats.files_skipped, 0);
+    }
+}
+
+#[test]
+fn changing_archive_root_does_not_reuse_another_archives_sessions() {
+    let temp = tempdir().unwrap();
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    for name in ["first", "other"] {
+        let archive = temp.path().join(name);
+        let path = archive.join("hosts/host/pi/sessions/identical.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let data = include_str!("fixtures/pi/basic.jsonl").replace("sess-pi", name);
+        fs::write(&path, data).unwrap();
+        agentarc::util::set_mtime(&path, Some(std::time::UNIX_EPOCH)).unwrap();
+        index
+            .ingest(&test_config(&archive), &IngestOptions::default())
+            .unwrap();
+        let sessions = index.load_sessions(&Filters::default()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, name);
+    }
+}
+
+#[test]
+fn newest_dsh_archive_replaces_older_usage_in_the_index() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let session = archive.join("hosts/testhost/dsh/sessions/a/session-fixture");
+    fs::create_dir_all(&session).unwrap();
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    let data = include_str!("fixtures/dsh/basic.jsonl");
+    for (name, step) in [("session.jsonl.zstd", 1), ("session.v10.jsonl.zstd", 2)] {
+        let text = data.replace("\"step\":1", &format!("\"step\":{step}"));
+        fs::write(
+            session.join(name),
+            zstd::stream::encode_all(text.as_bytes(), 3).unwrap(),
+        )
+        .unwrap();
+        index
+            .ingest(
+                &cfg,
+                &IngestOptions {
+                    agents: Some(vec![Agent::Dsh]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let events = index.load_events(&Filters::default()).unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].dedup_key.ends_with(&format!(":{step}")));
+    }
+    assert!(session.join("session.jsonl.zstd").exists());
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert_eq!(index.counts().unwrap(), (1, 1, 1, 1));
+    let current = index.session("session-fixture").unwrap().unwrap();
+    assert!(current.archive_path.ends_with("session.v10.jsonl.zstd"));
+}
+
+#[test]
+fn ambiguous_session_ids_and_non_prefixes_never_pick_an_export() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    for host in ["north", "south"] {
+        let folder = archive.join("hosts").join(host).join("pi/sessions");
+        fs::create_dir_all(&folder).unwrap();
+        fs::copy("tests/fixtures/pi/basic.jsonl", folder.join("s.jsonl")).unwrap();
+    }
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    index
+        .ingest(&test_config(&archive), &IngestOptions::default())
+        .unwrap();
+    assert!(index.session("sess-pi").unwrap().is_none());
+    assert!(index.session("orth:pi").unwrap().is_none());
+    assert!(index.session("").unwrap().is_none());
+    assert_eq!(
+        index.session("north:pi:sess-pi").unwrap().unwrap().host,
+        "north"
+    );
+}
+
+#[test]
+fn transcript_reader_does_not_follow_links_or_absolute_summary_ids() {
+    use agentarc::index::{SessionInfo, load_transcript};
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let cfg = test_config(&archive);
+    let target = temp.path().join("unrelated");
+    fs::create_dir_all(target.join(".system_generated/logs")).unwrap();
+    fs::write(
+        target.join(".system_generated/logs/transcript_full.jsonl"),
+        "{\"type\":\"USER_INPUT\",\"content\":\"unrelated\"}\n",
+    )
+    .unwrap();
+    let mut session = SessionInfo {
+        host: "testhost".into(),
+        agent: Agent::AntigravityIde,
+        session_id: target.display().to_string(),
+        archive_path: "antigravity-ide/conversation_summaries.db".into(),
+        ..Default::default()
+    };
+    assert!(load_transcript(&cfg, &session).is_err());
+    session.agent = Agent::Pi;
+    session.archive_path = "pi/sessions/link.jsonl".into();
+    let path = archive.join("hosts/testhost").join(&session.archive_path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(
+        target.join(".system_generated/logs/transcript_full.jsonl"),
+        path,
+    )
+    .unwrap();
+    assert!(load_transcript(&cfg, &session).is_err());
+}
+
+#[test]
+fn codex_rate_limit_events_do_not_reset_cumulative_usage() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("rollout.jsonl");
+    let t = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}}}"#;
+    let empty = r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#;
+    let next = t.replace("tokens\":10", "tokens\":15");
+    fs::write(&path, format!("{t}\n{empty}\n{next}\n{next}\n")).unwrap();
+    let ctx = agentarc::adapters::ParseContext {
+        host: "a",
+        archive_rel: "codex/sessions/rollout.jsonl",
+        aliases: &Default::default(),
+    };
+    let parsed = agentarc::adapters::parse_file(Agent::Codex, &path, &ctx).unwrap();
+    assert_eq!(parsed.usage.len(), 2);
+    assert_eq!(parsed.usage.iter().map(|e| e.total()).sum::<i64>(), 18);
+    assert_eq!(parsed.raw_usage_count, 3);
+}
+
+#[test]
+fn an_unreadable_host_tree_does_not_prune_indexed_sessions() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let hosts = archive.join("hosts");
+    let dir = hosts.join("alpha/pi/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy("tests/fixtures/pi/basic.jsonl", dir.join("log.jsonl")).unwrap();
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert!(index.session("alpha:pi:sess-pi").unwrap().is_some());
+    fs::rename(&hosts, archive.join("saved")).unwrap();
+    fs::write(&hosts, "unreadable as a directory").unwrap();
+    let result = index.ingest(&cfg, &IngestOptions::default());
+    assert!(index.session("alpha:pi:sess-pi").unwrap().is_some());
+    assert!(result.is_err());
+}
+
+#[test]
+fn alias_edits_apply_even_to_unchanged_sessions() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let dir = archive.join("hosts/testhost/pi/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy("tests/fixtures/pi/basic.jsonl", dir.join("log.jsonl")).unwrap();
+    let mut cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    for expected in ["fixture-project", "renamed", "~/proj"] {
+        index.ingest(&cfg, &IngestOptions::default()).unwrap();
+        let session = index.session("testhost:pi:sess-pi").unwrap().unwrap();
+        assert_eq!(session.project, expected);
+        cfg.projects.aliases.clear();
+        if expected == "fixture-project" {
+            cfg.projects
+                .aliases
+                .insert("~/proj".to_string(), "renamed".to_string());
+        }
+    }
+}
+
+#[test]
+fn anonymous_claude_messages_do_not_collide_across_sessions() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let dir = archive.join("hosts/one/claude/projects/proj");
+    fs::create_dir_all(&dir).unwrap();
+    for id in ["one", "two"] {
+        fs::write(dir.join(format!("{id}.jsonl")), format!(
+            r#"{{"sessionId":"{id}","type":"assistant","message":{{"usage":{{"output_tokens":42}}}}}}"#
+        )).unwrap();
+    }
+    let cfg = test_config(&archive);
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    index.ingest(&cfg, &IngestOptions::default()).unwrap();
+    assert_eq!(index.load_events(&Default::default()).unwrap().len(), 2);
+}
+
+#[test]
+fn the_hosts_directory_cannot_redirect_indexing_outside_the_archive() {
+    let temp = tempdir().unwrap();
+    let archive = temp.path().join("archive");
+    let outside = temp.path().join("outside");
+    let dir = outside.join("alpha/pi/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy("tests/fixtures/pi/basic.jsonl", dir.join("session.jsonl")).unwrap();
+    fs::create_dir(&archive).unwrap();
+    std::os::unix::fs::symlink(outside, archive.join("hosts")).unwrap();
+    let mut index = Index::open(&temp.path().join("index.sqlite")).unwrap();
+    let result = index.ingest(&test_config(&archive), &IngestOptions::default());
+    assert!(index.session("alpha:pi:sess-pi").unwrap().is_none());
+    assert!(result.is_err());
 }

@@ -21,7 +21,8 @@ TUI and a few script-friendly CLI commands.
   cumulative counters and advisor iterations are handled per agent.
 - **Honest pricing.** Uses per-message agent-reported cost when available,
   otherwise a cached LiteLLM pricing table. Unknown models are shown as
-  unpriced, never silently priced at $0.
+  unpriced. CSV leaves `cost_usd` empty for any group with unpriced events
+  and reports the affected models on stderr.
 - **Multi-host.** One archive, one `hosts/<host>/` subtree per machine. Stats
   merge all hosts; a sync tool never sees conflicting writes.
 
@@ -64,11 +65,15 @@ Download the archive for your platform from
 | macOS Apple silicon | `agentarc-<version>-aarch64-apple-darwin.tar.gz` |
 | macOS Intel | `agentarc-<version>-x86_64-apple-darwin.tar.gz` |
 
-Each release also publishes a `.sha256` file. Then:
+Download the matching `.sha256` file too. Run these commands in the
+download directory, adjusting `name` for your version and platform.
 
 ```bash
-tar -xzf agentarc-<version>-<target>.tar.gz
-install -m 755 agentarc-<version>-<target>/agentarc ~/.local/bin/agentarc
+name=agentarc-0.0.1-x86_64-unknown-linux-musl
+shasum -a 256 -c "$name.tar.gz.sha256" &&
+  tar -xzf "$name.tar.gz" &&
+  mkdir -p "$HOME/.local/bin" &&
+  install -m 755 "$name/agentarc" "$HOME/.local/bin/agentarc"
 ```
 
 The Linux build is static and needs no system libraries. The macOS builds are
@@ -106,7 +111,8 @@ cargo build --release
 Install on `PATH` if desired:
 
 ```bash
-install -m 755 target/release/agentarc ~/.local/bin/agentarc
+mkdir -p "$HOME/.local/bin"
+install -m 755 target/release/agentarc "$HOME/.local/bin/agentarc"
 ```
 
 ## Quick start
@@ -154,7 +160,9 @@ agentarc config path|init|edit
 
 `sync` prints a live single-line progress display on a TTY. `stats` filters dates
 in the configured timezone. `export` prints Markdown to stdout unless `-o` is
-given. Session ids and keys both work; a full session id is preferred over its
+given. An output file is private and replaces the named file or symlink.
+Use the full session key from `stats --by session --json` when the same
+id appears on multiple hosts. A unique full id takes precedence over its
 subagent transcripts.
 
 ## Archive layout
@@ -283,7 +291,8 @@ Tags have no `v` prefix and must equal `version` in `Cargo.toml`.
 
 ```bash
 # bump version in Cargo.toml, refresh Cargo.lock with cargo build
-git tag 0.0.1
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+git tag -a "$version" -m "AgentArc $version"
 git push --follow-tags origin main
 ```
 

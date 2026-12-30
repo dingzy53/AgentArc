@@ -32,15 +32,18 @@ both become `~/...`).
 
 A source that disappears is marked `source_missing_since` in the host manifest;
 its archived copies are kept forever. A source that shrinks or is rewritten has
-its previous archived copy moved to `.versions/<agent>/<rel-path>.<UTC-timestamp>`
-before the new copy is installed.
+its previous archived copy saved to `.versions/<agent>/<rel-path>.<UTC-timestamp>`
+before the new copy is installed. Further rewrites in the same second add
+`.1`, `.2` and so on.
 
 ## Sync algorithm
 
 1. Discover files per agent using the configured roots and the per-agent
    environment overrides (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
 2. Look up the source path in `hosts/<host>/manifest.json`.
-3. If size, nanosecond mtime and inode are unchanged, skip without reading.
+3. If size, nanosecond mtime and inode are unchanged, skip reading the source
+   only when its archived copy is present and the expected size. For SQLite,
+   check the snapshot's size against the page count in its own header.
 4. Otherwise classify:
    - append-only text / zstd: if the new file is at least as large as the old
      one and its prefix hashes to the archived content, treat it as grown;
@@ -68,11 +71,17 @@ Tables in `~/.cache/agentarc/index.sqlite`:
 - `codex_threads` — titles/cwd/tokens from Codex `state_*.sqlite`;
 - `meta` — schema/index/sync metadata.
 
+File and usage keys include `hosts/<host>/` so two machines can archive the
+same relative filename independently. A session's `archive_path` stays
+relative to its host directory for restore and export.
+
 A file is re-parsed when its size/mtime changes or when `PARSER_VERSION` is bumped.
 Parsing is parallelized with rayon; SQLite writes are sequential.
 
 **Global dedup:** duplicate usage events are stored once per file (composite
-primary key) and collapsed at query time with one row per `dedup_key`. This
+primary key) and collapsed after filtering with one row per `dedup_key`. A
+response present on two machines appears once in the combined total and
+once when either host is selected individually. This
 makes an incremental re-parse safe: if the same API response is present in two
 session files and one file is re-parsed, the other copy still provides the
 event.
@@ -94,8 +103,8 @@ unpriced and surfaced in `doctor`/`stats`.
 Cost precedence per usage event:
 
 1. agent-reported per-message cost (Pi `usage.cost.total`), when present and > 0;
-2. computed from the pricing table (including cache read/write and tiered
-   `*_above_200k_tokens` fields);
+2. computed from the pricing table (including cache read/write and the model’s
+   own `*_above_<N>k_tokens` thresholds);
 3. unknown → `?`/unpriced.
 
 Claude `cost-state.totalCostUSD` is session-level; it is shown next to the

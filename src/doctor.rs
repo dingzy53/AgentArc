@@ -75,6 +75,9 @@ pub fn run_doctor(cfg: &Config, index: &Index, pricing: &Pricing) -> Result<Stri
                     .join(", ")
             }
         )?;
+        for error in &discovery.errors {
+            writeln!(out, "    scan error: {error}")?;
+        }
     }
     writeln!(out)?;
 

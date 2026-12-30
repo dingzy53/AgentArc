@@ -112,7 +112,11 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let cfg = Config::load()?;
+    // Finding or editing a broken configuration must not require parsing it.
+    let cfg = match &cli.command {
+        Some(Command::Config { .. }) => Config::default(),
+        _ => Config::load()?,
+    };
     match cli.command {
         None => tui::run(cfg),
         Some(Command::Sync {
@@ -230,10 +234,10 @@ fn cmd_sync(cfg: Config, dry_run: bool, agent: Option<String>, no_index: bool) -
     }
     println!("{}", summary.summary_line());
     if !summary.errors.is_empty() {
-        eprintln!("{} warning(s):", summary.errors.len());
         for e in summary.errors.iter().take(20) {
             eprintln!("  - {e}");
         }
+        bail!("sync incomplete: {} error(s)", summary.errors.len());
     }
     if summary.sources_missing > 0 {
         println!(
@@ -298,11 +302,7 @@ fn cmd_sync(cfg: Config, dry_run: bool, agent: Option<String>, no_index: bool) -
         ingest.usage,
         ingest.duration_ms as f64 / 1000.0
     );
-    if !ingest.errors.is_empty() {
-        for e in ingest.errors.iter().take(20) {
-            eprintln!("  index error: {e}");
-        }
-    }
+    ingest.ensure_complete()?;
     idx.set_meta(
         "last_sync",
         &serde_json::json!({
@@ -347,12 +347,15 @@ fn cmd_stats(
     };
     let mut idx = Index::open(&cfg.index_path())?;
     if !cfg.archive_dir().is_dir() {
-        eprintln!(
+        bail!(
             "archive {} does not exist yet; run `agentarc sync` first",
             cfg.archive_dir().display()
         );
     } else {
-        idx.ingest(&cfg, &IngestOptions::default())?;
+        let stats = idx.ingest(&cfg, &IngestOptions::default())?;
+        if let Err(err) = stats.ensure_complete() {
+            eprintln!("warning: {err}");
+        }
     }
     let filters = Filters {
         since: since_ms,
@@ -385,18 +388,31 @@ fn cmd_stats(
         println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(());
     }
+    if result.unpriced_events > 0 {
+        eprintln!(
+            "warning: {} usage event(s) have no price. Run `agentarc doctor` or add [pricing.overrides].",
+            result.unpriced_events
+        );
+        for (model, tokens) in &result.unknown_models {
+            eprintln!("  ? {model} ({} tokens)", util::human_tokens(*tokens));
+        }
+    }
     if csv {
         println!("group,tokens,fresh_input,cache_read,cache_write,output,cost_usd,sessions");
         for row in &result.rows {
             println!(
-                "{},{},{},{},{},{},{:.6},{}",
+                "{},{},{},{},{},{},{},{}",
                 csv_escape(&row.key),
                 row.tokens.total,
                 row.tokens.fresh_input,
                 row.tokens.cache_read,
                 row.tokens.cache_write,
                 row.tokens.output,
-                row.cost.usd,
+                if row.cost.is_partial() {
+                    String::new()
+                } else {
+                    format!("{:.6}", row.cost.usd)
+                },
                 row.sessions
             );
         }
@@ -411,7 +427,14 @@ fn cmd_stats(
     for row in &result.rows {
         println!(
             "{:<28} {:>10} {:>10} {:>10} {:>10} {:>10} {:>12} {:>9}",
-            util::truncate_chars(&row.key, 28),
+            if group == GroupBy::Session {
+                match session_map.get(&row.key) {
+                    Some(session) => format!("{} [{}]", session.display_title(), row.key),
+                    None => row.key.clone(),
+                }
+            } else {
+                util::truncate_chars(&row.key, 28)
+            },
             util::human_tokens(row.tokens.total),
             util::human_tokens(row.tokens.fresh_input),
             util::human_tokens(row.tokens.cache_read),
@@ -434,15 +457,6 @@ fn cmd_stats(
         util::human_usd(t.cost.usd),
         t.sessions
     );
-    if result.unpriced_events > 0 {
-        eprintln!(
-            "warning: {} usage event(s) have no price. Run `agentarc doctor` or add [pricing.overrides].",
-            result.unpriced_events
-        );
-        for (model, tokens) in &result.unknown_models {
-            eprintln!("  ? {model} ({} tokens)", util::human_tokens(*tokens));
-        }
-    }
     Ok(())
 }
 
@@ -462,19 +476,24 @@ fn cmd_export(
     with_tool_output: bool,
 ) -> Result<()> {
     let mut idx = Index::open(&cfg.index_path())?;
-    if cfg.archive_dir().is_dir() {
-        let _ = idx.ingest(&cfg, &IngestOptions::default());
+    if !cfg.archive_dir().is_dir() {
+        bail!("archive {} is unavailable", cfg.archive_dir().display());
+    }
+    let stats = idx.ingest(&cfg, &IngestOptions::default())?;
+    if let Err(err) = stats.ensure_complete() {
+        eprintln!("warning: {err}");
     }
     let Some(session) = idx.session(&key)? else {
-        bail!(
-            "no unique session matching {key:?}; try the Sessions tab or `agentarc stats --by session`"
-        );
+        bail!("no unique session matching {key:?}; see `agentarc stats --by session --json`");
     };
-    let events = idx.load_events(&Filters::default())?;
+    let events = idx.load_events(&Filters {
+        session_key: Some(session.key.clone()),
+        ..Default::default()
+    })?;
     let pricing = Pricing::load(&cfg, false);
     let totals = stats::session_totals(&events, &pricing);
     let (tokens, cost) = totals.get(&session.key).cloned().unwrap_or_default();
-    let messages = index::load_transcript(&cfg, &session).unwrap_or_default();
+    let messages = index::load_transcript(&cfg, &session)?;
     let md = export::export_markdown(
         &session,
         &messages,
@@ -488,7 +507,8 @@ fn cmd_export(
     );
     match output {
         Some(path) => {
-            std::fs::write(&path, md).with_context(|| format!("writing {}", path.display()))?;
+            util::atomic_write(&path, md.as_bytes())
+                .with_context(|| format!("writing {}", path.display()))?;
             println!("exported {} → {}", session.key, path.display());
         }
         None => {
@@ -501,7 +521,12 @@ fn cmd_export(
 fn cmd_doctor(cfg: Config) -> Result<()> {
     let mut idx = Index::open(&cfg.index_path())?;
     if cfg.archive_dir().is_dir() {
-        let _ = idx.ingest(&cfg, &IngestOptions::default());
+        idx.ingest(&cfg, &IngestOptions::default())?;
+    } else if idx.last_index_ms() != 0 {
+        bail!(
+            "archive {} is unavailable; ignoring the cached index",
+            cfg.archive_dir().display()
+        );
     }
     let pricing = Pricing::load(&cfg, false);
     print!("{}", doctor::run_doctor(&cfg, &idx, &pricing)?);
@@ -546,6 +571,7 @@ fn cmd_pricing(cfg: Config, command: PricingCommand) -> Result<()> {
 
 fn cmd_reindex(cfg: Config) -> Result<()> {
     let stats = index::rebuild(&cfg)?;
+    stats.ensure_complete()?;
     let idx = Index::open(&cfg.index_path())?;
     let (files, sessions, usage_rows, usage_unique) = idx.counts()?;
     println!(
@@ -567,9 +593,10 @@ fn cmd_config(cfg: Config, command: ConfigCommand) -> Result<()> {
             println!("{}", util::config_path().display());
         }
         ConfigCommand::Init => {
+            let existed = util::config_path().try_exists()?;
             let path = cfg.init_file()?;
             println!("config: {}", path.display());
-            if path.exists() {
+            if existed {
                 println!("(already existed; left untouched)");
             }
         }

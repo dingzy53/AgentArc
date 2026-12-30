@@ -126,10 +126,16 @@ pub fn parse(path: &Path, ctx: &ParseContext<'_>) -> Result<ParsedFile> {
                     let Some(info) = payload.get("info") else {
                         continue;
                     };
-                    let total = info
+                    // Rate-limit updates can have null info with no token data.
+                    // Keep the previous baseline for the next cumulative delta.
+                    let Some(total) = info
                         .get("total_token_usage")
+                        .filter(|v| v.is_object())
                         .map(Totals::from_value)
-                        .unwrap_or_default();
+                    else {
+                        continue;
+                    };
+                    raw_usage += 1;
                     if total.same(&prev_total) {
                         continue;
                     }
@@ -142,7 +148,6 @@ pub fn parse(path: &Path, ctx: &ParseContext<'_>) -> Result<ParsedFile> {
                     if usage.input + usage.output + usage.cached == 0 {
                         continue;
                     }
-                    raw_usage += 1;
                     let dedup_key = format!(
                         "codex:{session_id}:{}:{}:{}:{}",
                         total.input, total.cached, total.output, total.reasoning
@@ -246,11 +251,14 @@ pub fn parse(path: &Path, ctx: &ParseContext<'_>) -> Result<ParsedFile> {
 pub fn read_messages(path: &Path) -> Result<Vec<Message>> {
     let (records, _warnings) = read_jsonl(path)?;
     let mut out = Vec::new();
+    let mut last_origin = None;
     for record in &records {
         let ty = record.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let payload = record.get("payload").unwrap_or(&Value::Null);
         let pty = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let ts = ts_from_value(record, &["timestamp"]).unwrap_or(0);
+        let previous_len = out.len();
+        let previous_origin = last_origin.take();
         match (ty, pty) {
             ("response_item", "message") => {
                 let role = payload.get("role").and_then(|v| v.as_str()).unwrap_or("");
@@ -321,6 +329,22 @@ pub fn read_messages(path: &Path) -> Result<Vec<Message>> {
                 }
             }
             _ => {}
+        }
+        // Codex can log the same message as both a response item and a
+        // notification. Match only one adjacent pair, never a repeated prompt.
+        if out.len() == previous_len {
+            continue;
+        }
+        let current = &out[previous_len];
+        if previous_origin.is_some_and(|origin| origin != ty)
+            && matches!(current.role, Role::User | Role::Assistant)
+            && out[..previous_len].last().is_some_and(|previous| {
+                previous.role == current.role && previous.text.trim() == current.text.trim()
+            })
+        {
+            out.pop();
+        } else {
+            last_origin = Some(ty);
         }
     }
     Ok(out)

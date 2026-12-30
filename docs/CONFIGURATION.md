@@ -74,7 +74,7 @@ cache_write = 0.0
 |---|---|---|
 | `archive_dir` | `~/AgentArchive` | archive root; every machine writes under `hosts/<host>/` |
 | `allow_cloud_archive` | `false` | required if `archive_dir` is inside OneDrive, Dropbox, `~/Library/CloudStorage` or a Syncthing folder |
-| `host_name` | short hostname | name of this machine's subtree; keep it stable and unique per machine |
+| `host_name` | short hostname | a single directory name, stable and unique per machine |
 | `sync_on_start` | `true` | run sync + index in the background when the TUI starts |
 | `timezone` | system zone | IANA name used for day/week/month buckets and `--since/--until` |
 
@@ -82,6 +82,9 @@ If `archive_dir` is inside a known cloud-sync folder and
 `allow_cloud_archive = false`, sync refuses to run before copying anything. The
 index is always local (`~/.cache/agentarc/index.sqlite`) and is never put in the
 synced folder.
+
+Changing the archive root refreshes the derived index. If you switch between
+archives frequently, use a separate `AGENTARC_CACHE_DIR` for each one.
 
 ### Sources
 
@@ -91,6 +94,9 @@ Each `[sources.<agent>]` section has:
 enabled = true
 paths   = ["~/path/to/root"]
 ```
+
+Keep the archive outside the source directories. Sync rejects overlapping
+source and host trees, including paths reached through symlinks.
 
 The defaults are shown in the full example. A disabled source is not discovered,
 but **already archived files for that agent are still indexed and counted**.

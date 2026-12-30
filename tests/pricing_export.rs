@@ -176,3 +176,113 @@ fn markdown_export_hides_thinking_by_default() {
     assert!(md.contains("secret thoughts"));
     assert!(md.contains("hidden output"));
 }
+
+#[test]
+fn session_groups_are_unique_exportable_keys_including_unicode_ids() {
+    use agentarc::stats::{self, GroupBy};
+    use std::collections::HashMap;
+    let mut sessions = HashMap::new();
+    let mut events = Vec::new();
+    for id in ["你好世界", "one-12345678", "two-12345678"] {
+        let key = format!("test:pi:{id}");
+        sessions.insert(
+            key.clone(),
+            SessionInfo {
+                key: key.clone(),
+                session_id: id.into(),
+                title: Some("Same title".into()),
+                ..Default::default()
+            },
+        );
+        let mut e = event("gpt-5");
+        e.session_key = key;
+        events.push(e);
+    }
+    let pricing = Pricing::from_parts(&Config::default(), TABLE);
+    let stats = stats::compute(
+        &events,
+        &sessions,
+        GroupBy::Session,
+        &jiff::tz::TimeZone::UTC,
+        &pricing,
+    );
+    assert_eq!(stats.rows.len(), 3);
+    for row in stats.rows {
+        assert!(sessions.contains_key(&row.key));
+        assert_eq!(row.sessions, 1);
+    }
+}
+
+#[test]
+fn zero_refresh_days_disables_downloads_without_a_cache() {
+    let mut cfg = Config::default();
+    cfg.pricing.refresh_days = 0;
+    let pricing = Pricing::from_parts(&cfg, TABLE);
+    assert!(!pricing.is_stale());
+}
+
+#[test]
+fn actual_input_thresholds_apply_to_all_rates_including_one_hour_writes() {
+    let table = r#"{"tiered":{
+        "input_cost_per_token":1,"output_cost_per_token":2,
+        "cache_creation_input_token_cost_above_1hr":3,
+        "input_cost_per_token_above_100k_tokens":4,
+        "output_cost_per_token_above_100k_tokens":5,
+        "cache_creation_input_token_cost_above_1hr_above_100k_tokens":6,
+        "input_cost_per_token_above_272k_tokens":7,
+        "output_cost_per_token_above_272k_tokens":8
+    }}"#;
+    let pricing = Pricing::from_parts(&Config::default(), table);
+    let mut e = UsageEvent {
+        model_raw: "tiered".into(),
+        fresh_input: 99_999,
+        cache_write_1h: 1,
+        output: 2,
+        ..Default::default()
+    };
+    assert_eq!(pricing.cost_event(&e), Some(99_999.0 + 4.0 + 3.0));
+    e.fresh_input += 1;
+    assert_eq!(pricing.cost_event(&e), Some(400_000.0 + 10.0 + 6.0));
+    e.fresh_input = 272_000;
+    assert_eq!(pricing.cost_event(&e), Some(272_000.0 * 7.0 + 16.0 + 6.0));
+}
+
+#[test]
+fn claude_tool_result_text_is_only_exported_on_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session.jsonl");
+    std::fs::write(&path, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_1","content":"first result"},{"type":"tool_result","tool_use_id":"tool_2","content":[{"type":"text","text":"second result"}]},{"type":"text","text":"user follow-up"}]}}"#).unwrap();
+    let messages = agentarc::adapters::claude::read_messages(&path).unwrap();
+    for show in [false, true] {
+        let md = export_markdown(
+            &SessionInfo::default(),
+            &messages,
+            Tokens::default(),
+            Cost::default(),
+            ExportOptions {
+                with_thinking: false,
+                with_tool_output: show,
+            },
+            &jiff::tz::TimeZone::UTC,
+        );
+        assert!(md.contains("user follow-up"));
+        assert_eq!(md.contains("first result"), show);
+        assert_eq!(md.contains("second result"), show);
+    }
+}
+
+#[test]
+fn codex_export_coalesces_paired_events_but_keeps_repeated_prompts() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session.jsonl");
+    std::fs::write(&path, r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"repeat"}]}}
+{"type":"event_msg","payload":{"type":"user_message","message":"repeat"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"answer"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}}
+{"type":"event_msg","payload":{"type":"user_message","message":"repeat"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"repeat"}}
+"#).unwrap();
+    let messages = agentarc::adapters::codex::read_messages(&path).unwrap();
+    let texts: Vec<_> = messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, ["repeat", "answer", "repeat", "repeat"]);
+}

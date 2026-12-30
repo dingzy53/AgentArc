@@ -29,6 +29,44 @@ pub fn expand_tilde(p: &str) -> PathBuf {
     }
 }
 
+/// Resolve symlinks even if the final archive directories do not exist yet.
+pub(crate) fn resolved_path(path: &Path) -> Result<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        if part == std::path::Component::ParentDir {
+            resolved.pop();
+            continue;
+        }
+        resolved.push(part);
+        match fs::symlink_metadata(&resolved) {
+            Ok(meta) if meta.is_symlink() => resolved = resolved.canonicalize()?,
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+    }
+    Ok(resolved)
+}
+
+/// The configured root may be a link. Entries inside an archive must stay
+/// under that root, even when a synced directory contains symlinks.
+pub(crate) fn check_archive_path(root: &Path, path: &Path) -> Result<()> {
+    let mut current = root.to_path_buf();
+    for part in path.strip_prefix(root)?.components() {
+        let std::path::Component::Normal(name) = part else {
+            anyhow::bail!("invalid archive path: {}", path.display());
+        };
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.is_symlink() => {
+                anyhow::bail!("symlink inside archive: {}", current.display())
+            }
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn config_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
         PathBuf::from(dir).join("agentarc")
@@ -254,31 +292,21 @@ pub fn project_for_cwd(cwd: Option<&str>, aliases: &BTreeMap<String, String>) ->
         .unwrap_or_else(|| cwd.to_string());
     let mut name = normalize_project_path(&root);
     // Longest alias prefix wins.
-    let mut best: Option<(&String, &String)> = None;
+    let mut best: Option<(usize, &String)> = None;
     for (from, to) in aliases {
         let from_norm = normalize_project_path(from.trim());
         let matches = name == from_norm
             || name
                 .strip_prefix(&from_norm)
                 .is_some_and(|rest| rest.starts_with('/'));
-        if matches && best.is_none_or(|(b, _)| from_norm.len() > b.len()) {
-            best = Some((from, to));
+        if matches && best.is_none_or(|(len, _)| from_norm.len() > len) {
+            best = Some((from_norm.len(), to));
         }
     }
-    if let Some((_from, to)) = best {
-        let from_norm = normalize_project_path(name_for_alias(aliases, _from));
-        name = if name == from_norm {
-            to.clone()
-        } else {
-            format!("{}{}", to, &name[from_norm.len()..])
-        };
+    if let Some((len, to)) = best {
+        name.replace_range(..len, to);
     }
     name
-}
-
-fn name_for_alias<'a>(aliases: &'a BTreeMap<String, String>, from: &'a String) -> &'a str {
-    let _ = aliases;
-    from
 }
 
 pub fn human_tokens(n: i64) -> String {
@@ -348,6 +376,16 @@ fn temp_path_for(path: &Path) -> PathBuf {
     path.with_file_name(tmp)
 }
 
+/// Apply permissions at creation, before any private bytes reach disk.
+pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
 /// Write bytes atomically: temp file in the same directory, fsync, rename.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
@@ -356,10 +394,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let tmp = temp_path_for(path);
     {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
+        let mut f = create_private(&tmp)
             .with_context(|| format!("creating temporary file {}", tmp.display()))?;
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -375,11 +410,7 @@ pub fn atomic_copy(src: &Path, dest: &Path) -> Result<u64> {
     }
     let tmp = temp_path_for(dest);
     let mut input = File::open(src).with_context(|| format!("opening {}", src.display()))?;
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .with_context(|| format!("creating {}", tmp.display()))?;
+    let mut output = create_private(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
     let n = std::io::copy(&mut input, &mut output)?;
     output.sync_all()?;
     fs::rename(&tmp, dest)?;
@@ -468,6 +499,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_files_are_private_before_rename() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = create_private(&dir.path().join("test.tmp")).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+
+    #[test]
     fn normalizes_home_paths() {
         assert_eq!(normalize_project_path("/home/alice/GitHub/x"), "~/GitHub/x");
         assert_eq!(
@@ -476,6 +515,18 @@ mod tests {
         );
         assert_eq!(normalize_project_path("/root/x"), "~/x");
         assert_eq!(normalize_project_path("/tmp/x"), "/tmp/x");
+    }
+
+    #[test]
+    fn compares_alias_lengths_after_normalization() {
+        let aliases = BTreeMap::from([
+            ("/home/someone/work".to_string(), "all".to_string()),
+            ("~/work/sub".to_string(), "subproject".to_string()),
+        ]);
+        assert_eq!(
+            project_for_cwd(Some("/Users/alice/work/sub/src"), &aliases),
+            "subproject/src"
+        );
     }
 
     #[test]

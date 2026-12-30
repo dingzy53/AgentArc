@@ -72,17 +72,29 @@ pub fn discover(cfg: &Config, agents: &[Agent]) -> Discovery {
         if !cfg.source_config(agent).enabled {
             continue;
         }
-        match agent {
+        let result = match agent {
             Agent::Claude => discover_claude(cfg, &mut out),
             Agent::Codex => discover_codex(cfg, &mut out),
             Agent::Pi => discover_simple(cfg, agent, "sessions", &mut out),
             Agent::Dsh => discover_dsh(cfg, &mut out),
             Agent::AntigravityCli => discover_antigravity(cfg, agent, false, &mut out),
             Agent::AntigravityIde => discover_antigravity(cfg, agent, true, &mut out),
+        };
+        if let Err(err) = result {
+            out.errors.push(format!("{}: {err:#}", agent.as_str()));
         }
     }
     out.files.sort_by(|a, b| a.src.cmp(&b.src));
     out
+}
+
+fn source_dir_exists(root: &Path) -> Result<bool> {
+    match fs::metadata(root) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => bail!("expected a source directory: {}", root.display()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).with_context(|| format!("checking {}", root.display())),
+    }
 }
 
 fn walk_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
@@ -90,8 +102,7 @@ fn walk_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirE
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| {
-            // Never descend into the archive itself if someone points a source
-            // at a parent directory, and skip temp/lock noise.
+            // Overlapping archive and source roots are rejected before sync.
             let name = e.file_name().to_string_lossy();
             !(name == ".git"
                 || name == "node_modules"
@@ -116,13 +127,13 @@ fn push_file(out: &mut Discovery, agent: Agent, src: PathBuf, rel: PathBuf) {
     });
 }
 
-fn discover_claude(cfg: &Config, out: &mut Discovery) {
+fn discover_claude(cfg: &Config, out: &mut Discovery) -> Result<()> {
     for root in cfg.source_roots(Agent::Claude) {
-        if !root.is_dir() {
+        if !source_dir_exists(&root)? {
             continue;
         }
         for entry in walk_files(&root) {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -141,11 +152,12 @@ fn discover_claude(cfg: &Config, out: &mut Discovery) {
             );
         }
     }
+    Ok(())
 }
 
-fn discover_codex(cfg: &Config, out: &mut Discovery) {
+fn discover_codex(cfg: &Config, out: &mut Discovery) -> Result<()> {
     for root in cfg.source_roots(Agent::Codex) {
-        if !root.is_dir() {
+        if !source_dir_exists(&root)? {
             continue;
         }
         let label = root
@@ -153,7 +165,7 @@ fn discover_codex(cfg: &Config, out: &mut Discovery) {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "sessions".to_string());
         for entry in walk_files(&root) {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -175,39 +187,42 @@ fn discover_codex(cfg: &Config, out: &mut Discovery) {
     // state_*.sqlite holds thread titles/cwd/tokens_used. Archive the highest
     // numbered snapshot under codex/state.sqlite.
     if !cfg.source_config(Agent::Codex).enabled {
-        return;
+        return Ok(());
     }
     let home = cfg.codex_home();
-    if home.is_dir() {
+    if source_dir_exists(&home)? {
         let mut best: Option<(u64, PathBuf)> = None;
-        if let Ok(rd) = fs::read_dir(&home) {
-            for entry in rd.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let Some(rest) = name.strip_prefix("state_") else {
-                    continue;
-                };
-                let Some(num) = rest.strip_suffix(".sqlite") else {
-                    continue;
-                };
-                let Ok(n) = num.parse::<u64>() else { continue };
-                if best.as_ref().is_none_or(|(b, _)| n > *b) {
-                    best = Some((n, entry.path()));
-                }
+        for entry in fs::read_dir(&home)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(rest) = name.strip_prefix("state_") else {
+                continue;
+            };
+            let Some(num) = rest.strip_suffix(".sqlite") else {
+                continue;
+            };
+            let Ok(n) = num.parse::<u64>() else { continue };
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(b, _)| n > *b) {
+                best = Some((n, entry.path()));
             }
         }
         if let Some((_n, path)) = best {
             push_file(out, Agent::Codex, path, PathBuf::from("state.sqlite"));
         }
     }
+    Ok(())
 }
 
-fn discover_simple(cfg: &Config, agent: Agent, prefix: &str, out: &mut Discovery) {
+fn discover_simple(cfg: &Config, agent: Agent, prefix: &str, out: &mut Discovery) -> Result<()> {
     for root in cfg.source_roots(agent) {
-        if !root.is_dir() {
+        if !source_dir_exists(&root)? {
             continue;
         }
         for entry in walk_files(&root) {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -221,31 +236,40 @@ fn discover_simple(cfg: &Config, agent: Agent, prefix: &str, out: &mut Discovery
             push_file(out, agent, path.to_path_buf(), Path::new(prefix).join(rel));
         }
     }
+    Ok(())
 }
 
-fn discover_dsh(cfg: &Config, out: &mut Discovery) {
+pub(crate) fn dsh_version(path: &Path) -> Option<u32> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name
+        .strip_suffix(".jsonl.zstd")
+        .or_else(|| name.strip_suffix(".jsonl.zst"))?;
+    let session = stem.strip_prefix("session")?;
+    Some(
+        session
+            .strip_prefix(".v")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
+    )
+}
+
+fn discover_dsh(cfg: &Config, out: &mut Discovery) -> Result<()> {
     for root in cfg.source_roots(Agent::Dsh) {
-        if !root.is_dir() {
+        if !source_dir_exists(&root)? {
             continue;
         }
         // One session directory may hold both session.jsonl.zstd (v0) and
         // session.v4.jsonl.zstd. Archive/index only the highest version.
         let mut by_dir: BTreeMap<PathBuf, (u32, PathBuf)> = BTreeMap::new();
         for entry in walk_files(&root) {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             if !entry.file_type().is_file() {
                 continue;
             }
             let path = entry.path();
-            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if !name.starts_with("session") || !name.ends_with(".jsonl.zstd") {
+            let Some(version) = dsh_version(path) else {
                 continue;
-            }
-            let version = name
-                .strip_prefix("session.v")
-                .and_then(|s| s.split('.').next())
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
+            };
             let dir = path.parent().unwrap_or(&root).to_path_buf();
             match by_dir.get(&dir) {
                 Some((v, _)) if *v >= version => {}
@@ -266,11 +290,12 @@ fn discover_dsh(cfg: &Config, out: &mut Discovery) {
             );
         }
     }
+    Ok(())
 }
 
-fn discover_antigravity(cfg: &Config, agent: Agent, ide: bool, out: &mut Discovery) {
+fn discover_antigravity(cfg: &Config, agent: Agent, ide: bool, out: &mut Discovery) -> Result<()> {
     for root in cfg.source_roots(agent) {
-        if !root.is_dir() {
+        if !source_dir_exists(&root)? {
             continue;
         }
         // Prefix with the root's name for the IDE because both the unified and
@@ -283,7 +308,7 @@ fn discover_antigravity(cfg: &Config, agent: Agent, ide: bool, out: &mut Discove
             String::new()
         };
         for entry in walk_files(&root) {
-            let Ok(entry) = entry else { continue };
+            let entry = entry?;
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -302,6 +327,7 @@ fn discover_antigravity(cfg: &Config, agent: Agent, ide: bool, out: &mut Discove
             push_file(out, agent, path.to_path_buf(), full_rel);
         }
     }
+    Ok(())
 }
 
 fn is_antigravity_artifact(rel: &Path) -> bool {
@@ -485,11 +511,7 @@ impl SyncSummary {
         format!(
             "sync: {} · {} file(s) checked in {:.1} s",
             parts.join(" · "),
-            self.total_new()
-                + self.total_grown()
-                + self.total_rewritten()
-                + self.total_versioned()
-                + self.total_unchanged(),
+            self.total_new() + self.total_grown() + self.total_rewritten() + self.total_unchanged(),
             self.duration_ms as f64 / 1000.0
         )
     }
@@ -549,6 +571,7 @@ where
     cfg.ensure_archive_safe()?;
     let archive = cfg.archive_dir();
     let host = cfg.host_name();
+    util::check_archive_path(&archive, &Manifest::path(&archive, &host))?;
     let mut summary = SyncSummary {
         host: host.clone(),
         archive: archive.clone(),
@@ -569,6 +592,22 @@ where
     summary.errors.extend(discovery.errors);
 
     let host_dir = archive.join("hosts").join(&host);
+    // Multiple configured roots share a destination namespace per agent.
+    // A collision would leave two manifest entries pointing at one copy.
+    let mut destinations = BTreeMap::new();
+    for file in &discovery.files {
+        let dest = host_dir.join(file.agent.archive_dir()).join(&file.rel);
+        if let Some(previous) = destinations.insert(dest.clone(), &file.src) {
+            if previous != &file.src {
+                bail!(
+                    "{} and {} both map to {}",
+                    previous.display(),
+                    file.src.display(),
+                    dest.display()
+                );
+            }
+        }
+    }
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut processed = 0u64;
     let total_files = discovery.files.len() as u64;
@@ -594,6 +633,8 @@ where
             elapsed_ms: started.elapsed().as_millis(),
         });
         let key = file.src.to_string_lossy().to_string();
+        let dest = host_dir.join(file.agent.archive_dir()).join(&file.rel);
+        util::check_archive_path(&host_dir, &dest)?;
         seen.insert(key.clone());
         let counts = summary.per_agent.entry(file.agent).or_default();
         let (size, mtime_ns, inode) = match source_identity(&file.src, file.kind) {
@@ -603,14 +644,28 @@ where
                 continue;
             }
         };
-        if let Some(entry) = manifest.files.get(&key) {
-            if entry.size == size && entry.mtime_ns == mtime_ns && entry.inode == inode {
+        if let Some(entry) = manifest.files.get_mut(&key) {
+            entry.source_missing_since = None;
+            // The manifest may arrive before its files during a cloud sync.
+            // SQLite snapshot sizes differ from the live database plus WAL.
+            if entry.size == size
+                && entry.mtime_ns == mtime_ns
+                && entry.inode == inode
+                && entry.agent == file.agent.as_str()
+                && entry.rel == file.rel.to_string_lossy()
+                && match fs::metadata(&dest) {
+                    Ok(m) if m.is_file() && file.kind == FileKind::Sqlite => {
+                        sqlite_backup::snapshot_size_matches(&dest, m.len())
+                            .with_context(|| format!("checking snapshot {}", dest.display()))?
+                    }
+                    Ok(m) => m.is_file() && m.len() == size,
+                    Err(_) => false,
+                }
+            {
                 counts.unchanged += 1;
                 continue;
             }
         }
-        let dest = host_dir.join(file.agent.archive_dir()).join(&file.rel);
-
         if opts.dry_run {
             counts.new += 1;
             continue;
@@ -804,8 +859,8 @@ fn sync_sqlite(
         std::process::id(),
         util::now_ms()
     ));
-    let tmp_guard = TempGuard(tmp.clone());
     let new_rows = sqlite_backup::backup_to(src, &tmp)?;
+    let tmp_guard = TempGuard(tmp.clone());
     let old_rows = sqlite_backup::row_count(dest).unwrap_or(0);
     let mut versioned = 0u64;
     let mut versioned_rel = String::new();
@@ -853,14 +908,19 @@ impl Drop for TempGuard {
 
 fn version_copy(dest: &Path, host_dir: &Path, agent: Agent, rel: &Path) -> Result<(u64, String)> {
     let stamp = util::utc_stamp(util::now_ms());
-    let version_rel = Path::new(".versions")
+    let base = Path::new(".versions")
         .join(agent.archive_dir())
         .join(format!("{}.{}", rel.to_string_lossy(), stamp));
-    let target = host_dir.join(&version_rel);
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
+    let mut version_rel = base.clone();
+    let mut sequence = 0u64;
+    util::check_archive_path(host_dir, &host_dir.join(&base))?;
+    while host_dir.join(&version_rel).try_exists()? {
+        sequence += 1;
+        version_rel = base.with_extension(format!("{stamp}.{sequence}"));
     }
-    fs::rename(dest, &target)
+    // Keep the current archive readable until its replacement is ready.
+    let target = host_dir.join(&version_rel);
+    util::atomic_copy(dest, &target)
         .with_context(|| format!("versioning {} -> {}", dest.display(), target.display()))?;
     Ok((1, version_rel.to_string_lossy().to_string()))
 }
